@@ -787,7 +787,7 @@ function matchDetailHtml(m, extra) {
   if (!extra) html += loading;
   }
   html += afEnabledFor(m)
-    ? `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football (heute ${afUsage().n}/100 Abrufe). Im Gratis-Tarif nur für Spiele von gestern bis morgen – einmal geöffnet, bleibt es gespeichert.</div>`
+    ? (afUseServer() ? `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football über deinen Server</div>` : `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football (heute ${afUsage().n}/100 Abrufe). Im Gratis-Tarif nur für Spiele von gestern bis morgen – einmal geöffnet, bleibt es gespeichert.</div>`)
     : `<div class="foot">Daten von OpenLigaDB (Community). Aufstellungen und Statistiken gibt es für deine Teams, wenn du in „Auswahl“ einen API-Football-Schlüssel hinterlegst.</div>`;
   return html;
 }
@@ -796,6 +796,8 @@ function matchDetailHtml(m, extra) {
    Der Schlüssel liegt nur im Browser deines Handys (localStorage), nie im Repo.
    Pro Spiel höchstens 2 Abrufe (Spiel suchen + Details), alles wird zwischengespeichert. */
 const AF = {
+  server: store.get('afServer', 'https://ticker-api.jan220302.workers.dev'),
+  token: store.get('afToken', ''),
   base: 'https://v3.football.api-sports.io',
   key: store.get('afKey', ''),
   teams: store.get('afTeams', {}),        // OpenLigaDB-teamId -> API-Football-teamId
@@ -812,7 +814,19 @@ function afInWindow(m) {
   return Math.abs(d - t) <= 86_400_000 * 1.01;
 }
 function afCached(m) { const f = AF.fixtures[m.matchID]; return !!(f && store.get('af:/fixtures?id=' + f, null)); }
-function afEnabledFor(m) { return !!AF.key && (afEnabledTeam(m.team1?.teamId) || afEnabledTeam(m.team2?.teamId)) && (afInWindow(m) || afCached(m)); }
+const afUseServer = () => !!(AF.server && AF.token);
+function afEnabledFor(m) {
+  if (!(afEnabledTeam(m.team1?.teamId) || afEnabledTeam(m.team2?.teamId))) return false;
+  if (afUseServer()) return afInWindow(m) || kickoff(m) < Date.now();   // Server hat gesammelte Daten auch für ältere Spiele
+  return !!AF.key && (afInWindow(m) || afCached(m));
+}
+/* Abruf über den eigenen Cloudflare-Server */
+async function srv(path, opts = {}) {
+  const r = await fetch(AF.server.replace(/\/$/, '') + path, { ...opts, headers: { 'X-App-Token': AF.token, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  let j; try { j = await r.json(); } catch { throw new Error('Server nicht erreichbar.'); }
+  if (j.error) throw new Error(j.error);
+  return j;
+}
 async function af(path, ttl) {
   const ck = 'af:' + path, hit = store.get(ck, null);
   if (hit && (ttl === Infinity || Date.now() - hit.t < ttl)) return hit.r;
@@ -832,7 +846,7 @@ async function afTeamId(team) {
   if (AF.teams[team.teamId]) return AF.teams[team.teamId];
   const words = norm(team.teamName).split(' ').filter(w => w.length > 2 && !/^(fc|sv|vfb|vfl|tsg|msv|bsc|ev|e|v|1|04)$/.test(w));
   const q = words.sort((a, b) => b.length - a.length)[0] || norm(team.teamName);
-  const res = await af(`/teams?search=${encodeURIComponent(q)}`, Infinity);
+  const res = afUseServer() ? (await srv(`/af/team?search=${encodeURIComponent(q)}`)).response : await af(`/teams?search=${encodeURIComponent(q)}`, Infinity);
   const target = new Set(norm(team.teamName).split(' '));
   const best = res.map(x => {
     const n = norm(x.team.name).split(' ');
@@ -852,21 +866,36 @@ async function afFixture(m) {
   const id = await afTeamId(t);
   const k = kickoff(m);
   const day = `${k.getFullYear()}-${String(k.getMonth() + 1).padStart(2, '0')}-${String(k.getDate()).padStart(2, '0')}`;
-  const res = await af(`/fixtures?team=${id}&date=${day}&timezone=Europe/Berlin`, Infinity);
-  if (!res.length) throw new Error('Dieses Spiel gibt es bei API-Football nicht.');
-  AF.fixtures[m.matchID] = res[0].fixture.id; store.set('afFix', AF.fixtures);
-  return res[0].fixture.id;
+  let fid;
+  if (afUseServer()) {
+    const list = (await srv(`/af/find?team=${id}&date=${day}`)).response || [];
+    fid = list[0]?.id;
+  } else {
+    const res = await af(`/fixtures?team=${id}&date=${day}&timezone=Europe/Berlin`, Infinity);
+    fid = res[0]?.fixture?.id;
+  }
+  if (!fid) throw new Error('Dieses Spiel gibt es bei API-Football nicht.');
+  AF.fixtures[m.matchID] = fid; store.set('afFix', AF.fixtures);
+  return fid;
 }
 async function loadAf(m) {
   const st = ui.match.af = { state: 'loading' };
   try {
     const k = kickoff(m), mins = (k - Date.now()) / 60_000;
     if (!finished(m) && mins > 90) throw new Error('Aufstellungen und Statistiken gibt es frühestens etwa eine Stunde vor Anpfiff.');
-    if (!afInWindow(m) && !afCached(m)) throw new Error('Im Gratis-Tarif gibt es diese Daten nur für Spiele von gestern bis morgen.');
-    const fid = await afFixture(m);
-    const ttl = finished(m) ? Infinity : isLive(m) ? 120_000 : 15 * 60_000;
-    const r = await af(`/fixtures?id=${fid}`, ttl);
-    st.data = r[0]; st.state = 'ok';
+    if (afUseServer()) {
+      let fid;
+      try { fid = await afFixture(m); }
+      catch (e) { throw new Error(/gespeicherten Daten/.test(e.message) ? 'Für dieses Spiel hat dein Server keine Daten – er sammelt erst ab dem Tag, an dem er eingerichtet wurde.' : e.message); }
+      const r = await srv(`/af/fixture?id=${fid}`);
+      st.data = r.data; st.state = 'ok';
+    } else {
+      if (!afInWindow(m) && !afCached(m)) throw new Error('Im Gratis-Tarif gibt es diese Daten nur für Spiele von gestern bis morgen.');
+      const fid = await afFixture(m);
+      const ttl = finished(m) ? Infinity : isLive(m) ? 120_000 : 15 * 60_000;
+      const r = await af(`/fixtures?id=${fid}`, ttl);
+      st.data = r[0]; st.state = 'ok';
+    }
   } catch (e) { st.state = 'err'; st.msg = e.message || 'Fehler beim Abruf.'; }
   if (ui.match && ui.match.af === st) setMatchTab(ui.match.tab);
 }
@@ -923,8 +952,35 @@ async function afSaveKey() {
   AF.key = v; store.set('afKey', v);
   renderSettings();
 }
+async function afSaveServer() {
+  AF.server = document.getElementById('afServer').value.trim(); store.set('afServer', AF.server);
+  AF.token = document.getElementById('afToken').value.trim(); store.set('afToken', AF.token);
+  renderSettings();
+  afSyncTeams();
+}
+/* Dem Server mitteilen, für welche Teams er automatisch sammeln soll */
+async function afSyncTeams() {
+  if (!afUseServer()) return;
+  try {
+    const favs = state.favs.filter(f => afEnabledTeam(f.teamId));
+    const ids = [];
+    for (const f of favs) { try { ids.push(await afTeamId({ teamId: f.teamId, teamName: f.name })); } catch {} }
+    await srv('/teams', { method: 'POST', body: JSON.stringify({ teams: [...new Set(ids)] }) });
+    store.set('afSynced', Date.now());
+    afStatus();
+  } catch {}
+}
 async function afStatus() {
   const box = document.getElementById('afStatus'); if (!box) return;
+  if (afUseServer()) {
+    box.innerHTML = '<span class="spin"></span>';
+    try {
+      const s = await srv('/status');
+      box.innerHTML = `Server verbunden · heute ${s.used} von ${s.limit} Abrufen · sammelt für ${s.teams.length} Team${s.teams.length === 1 ? '' : 's'}` +
+        (s.af ? '' : ' · <span style="color:#ff8a82">AF_KEY fehlt auf dem Server</span>') + (s.fd ? ' · football-data.org aktiv' : '');
+    } catch (e) { box.innerHTML = `<span style="color:#ff8a82">${esc(e.message)}</span>`; }
+    return;
+  }
   if (!AF.key) { box.innerHTML = ''; return; }
   box.innerHTML = '<span class="spin"></span>';
   try {
@@ -941,6 +997,7 @@ function afToggle(id, on) {
   const cur = AF.on == null ? state.favs.map(f => f.teamId) : AF.on.slice();
   AF.on = on ? [...new Set([...cur, id])] : cur.filter(x => x !== id);
   store.set('afOn', AF.on);
+  afSyncTeams();
 }
 
 function setMatchTab(t) {
@@ -1080,11 +1137,14 @@ async function renderSettings() {
     <div class="glass list" id="teamList">${loading}</div>
     <div class="h">Erweiterte Spieldaten</div>
     <div class="glass list" style="padding:12px 14px">
-      <div class="meta" style="margin-bottom:10px">Aufstellungen, Karten, Wechsel und Spielstatistik über API-Football – nur für die Teams, die du hier anhakst. Abrufe passieren erst, wenn du in einem Spiel auf „Aufstellung“ oder „Statistik“ tippst, und werden gespeichert. Der Schlüssel bleibt nur auf diesem Handy.</div>
-      <div style="display:flex;gap:8px"><input id="afKey" class="field" type="password" placeholder="API-Schlüssel" value="${esc(AF.key)}" autocomplete="off"><button class="x" style="color:var(--text)" onclick="afSaveKey()">Speichern</button></div>
+      <div class="meta" style="margin-bottom:10px">Aufstellungen, Karten, Wechsel und Spielstatistik über API-Football – nur für die Teams, die du hier anhakst. Dein Cloudflare-Server sammelt die Daten nach jedem Spiel automatisch.</div>
+      <input id="afServer" class="field" type="url" placeholder="Server-Adresse" value="${esc(AF.server)}" autocomplete="off" style="margin-bottom:8px">
+      <div style="display:flex;gap:8px"><input id="afToken" class="field" type="password" placeholder="App-Passwort (APP_TOKEN)" value="${esc(AF.token)}" autocomplete="off"><button class="x" style="color:var(--text)" onclick="afSaveServer()">Speichern</button></div>
+      <details style="margin-top:10px"><summary class="meta">Ohne Server: Schlüssel direkt auf dem Handy</summary>
+      <div style="display:flex;gap:8px;margin-top:8px"><input id="afKey" class="field" type="password" placeholder="API-Schlüssel" value="${esc(AF.key)}" autocomplete="off"><button class="x" style="color:var(--text)" onclick="afSaveKey()">Speichern</button></div></details>
       <div id="afStatus" class="meta" style="margin-top:10px"></div>
     </div>
-    ${AF.key && state.favs.length ? `<div class="glass list" style="margin-top:10px">${state.favs.map(f => `<label class="opt"><input type="checkbox" ${afEnabledTeam(f.teamId) ? 'checked' : ''} onchange="afToggle(${f.teamId}, this.checked)"><span class="tick">${ICON_CHECK}</span>${img(f.icon)}<span class="n">${esc(f.name)}</span></label>`).join('')}</div>` : ''}
+    ${(AF.key || afUseServer()) && state.favs.length ? `<div class="glass list" style="margin-top:10px">${state.favs.map(f => `<label class="opt"><input type="checkbox" ${afEnabledTeam(f.teamId) ? 'checked' : ''} onchange="afToggle(${f.teamId}, this.checked)"><span class="tick">${ICON_CHECK}</span>${img(f.icon)}<span class="n">${esc(f.name)}</span></label>`).join('')}</div>` : ''}
     <div class="foot">Wettbewerbe fügst du im Tab „Ligen“ über das Plus hinzu.</div>`;
   el.innerHTML = html;
   document.querySelectorAll('#teamSeg .chip').forEach(b => b.onclick = () => {
@@ -1193,6 +1253,7 @@ async function tick() {
 setInterval(tick, LIVE_REFRESH_MS);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 
+if (afUseServer() && Date.now() - store.get('afSynced', 0) > 86_400_000) setTimeout(afSyncTeams, 3000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 show('home');
 </script>
