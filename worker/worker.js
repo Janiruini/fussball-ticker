@@ -1,19 +1,17 @@
-/**
- * Fußball-Ticker – kleiner Server auf Cloudflare Workers (Gratis-Tarif)
- *
- * Aufgaben:
- *  1. API-Football-Schlüssel sicher aufbewahren (liegt als Secret bei Cloudflare, nicht im Repo).
- *  2. Für deine Lieblingsteams nach jedem Spiel automatisch Aufstellung + Statistik holen
- *     und dauerhaft speichern (umgeht das Gestern-bis-morgen-Fenster des Gratis-Tarifs).
- *  3. football-data.org weiterreichen (geht direkt aus dem Browser nicht).
- *
- * Benötigt (im Cloudflare-Dashboard einzurichten):
- *  - KV-Namespace, gebunden als  KV
- *  - Secret  AF_KEY     = API-Football-Schlüssel
- *  - Secret  APP_TOKEN  = ein selbst ausgedachtes Passwort (muss auch in der App eingetragen werden)
- *  - Secret  FD_KEY     = football-data.org-Token (optional)
- *  - Cron-Trigger  * /5 * * * *  (alle 5 Minuten, ohne Leerzeichen zwischen * und /5)
- */
+// Fußball-Ticker – kleiner Server auf Cloudflare Workers (Gratis-Tarif)
+//
+// Aufgaben:
+// 1. API-Football-Schlüssel sicher aufbewahren (liegt als Secret bei Cloudflare, nicht im Repo).
+// 2. Für deine Lieblingsteams nach jedem Spiel automatisch Aufstellung + Statistik holen
+// und dauerhaft speichern (umgeht das Gestern-bis-morgen-Fenster des Gratis-Tarifs).
+// 3. football-data.org weiterreichen (geht direkt aus dem Browser nicht).
+//
+// Benötigt (im Cloudflare-Dashboard einzurichten):
+// - KV-Namespace, gebunden als  KV
+// - Secret  AF_KEY     = API-Football-Schlüssel
+// - Secret  APP_TOKEN  = ein selbst ausgedachtes Passwort (muss auch in der App eingetragen werden)
+// - Secret  FD_KEY     = football-data.org-Token (optional)
+// - Cron-Trigger  * /5 * * * *  (alle 5 Minuten, ohne Leerzeichen zwischen * und /5)
 
 const AF = 'https://v3.football.api-sports.io';
 const FD = 'https://api.football-data.org/v4';
