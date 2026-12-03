@@ -718,7 +718,7 @@ function matchDetailHtml(m, extra) {
   if (!extra) html += loading;
   }
   html += afEnabledFor(m)
-    ? `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football (heute ${afUsage().n}/100 Abrufe)</div>`
+    ? `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football (heute ${afUsage().n}/100 Abrufe). Im Gratis-Tarif nur für Spiele von gestern bis morgen – einmal geöffnet, bleibt es gespeichert.</div>`
     : `<div class="foot">Daten von OpenLigaDB (Community). Aufstellungen und Statistiken gibt es für deine Teams, wenn du in „Auswahl“ einen API-Football-Schlüssel hinterlegst.</div>`;
   return html;
 }
@@ -736,18 +736,25 @@ const AF = {
 };
 function afUsage() { const u = store.get('afUse', { d: '', n: 0 }); const d = new Date().toDateString(); return u.d === d ? u : { d, n: 0 }; }
 function afEnabledTeam(id) { return isFav(id) && (AF.on == null || AF.on.includes(id)); }
-function afEnabledFor(m) { return !!AF.key && (afEnabledTeam(m.team1?.teamId) || afEnabledTeam(m.team2?.teamId)); }
+// Gratis-Tarif: nur Spiele von gestern bis morgen abrufbar. Einmal geladene Spiele bleiben gespeichert.
+function afInWindow(m) {
+  const d = new Date(kickoff(m)); d.setHours(0, 0, 0, 0);
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  return Math.abs(d - t) <= 86_400_000 * 1.01;
+}
+function afCached(m) { const f = AF.fixtures[m.matchID]; return !!(f && store.get('af:/fixtures?id=' + f, null)); }
+function afEnabledFor(m) { return !!AF.key && (afEnabledTeam(m.team1?.teamId) || afEnabledTeam(m.team2?.teamId)) && (afInWindow(m) || afCached(m)); }
 async function af(path, ttl) {
   const ck = 'af:' + path, hit = store.get(ck, null);
   if (hit && (ttl === Infinity || Date.now() - hit.t < ttl)) return hit.r;
   if (!AF.key) throw new Error('Kein API-Schlüssel hinterlegt.');
   const u = afUsage();
-  if (u.n >= AF.LIMIT) throw new Error(`Tageslimit erreicht (${u.n} Abrufe heute). Morgen geht es weiter.`);
+  if (u.n >= AF.LIMIT) { if (hit) return hit.r; throw new Error(`Tageslimit erreicht (${u.n} Abrufe heute). Morgen geht es weiter.`); }
   const r = await fetch(AF.base + path, { headers: { 'x-apisports-key': AF.key } });
   u.n++; store.set('afUse', u);
   const j = await r.json();
   const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
-  if (errs && errs.length) throw new Error(errs.join(' '));
+  if (errs && errs.length) { if (hit) return hit.r; throw new Error(errs.join(' ')); }
   try { store.set(ck, { t: Date.now(), r: j.response }); } catch {}
   return j.response;
 }
@@ -786,6 +793,7 @@ async function loadAf(m) {
   try {
     const k = kickoff(m), mins = (k - Date.now()) / 60_000;
     if (!finished(m) && mins > 90) throw new Error('Aufstellungen und Statistiken gibt es frühestens etwa eine Stunde vor Anpfiff.');
+    if (!afInWindow(m) && !afCached(m)) throw new Error('Im Gratis-Tarif gibt es diese Daten nur für Spiele von gestern bis morgen.');
     const fid = await afFixture(m);
     const ttl = finished(m) ? Infinity : isLive(m) ? 120_000 : 15 * 60_000;
     const r = await af(`/fixtures?id=${fid}`, ttl);
