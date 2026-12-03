@@ -289,6 +289,13 @@
   .prog-n{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .prog-p{min-width:36px;text-align:center;border-radius:9px;padding:3px 6px;font-weight:800;font-size:13px;font-variant-numeric:tabular-nums}
   .segs button{white-space:nowrap}
+  .segs{overflow-x:auto;scrollbar-width:none}
+  .segs::-webkit-scrollbar{display:none}
+  .segs button{flex:1 0 auto;padding-left:12px;padding-right:12px}
+  .rk .c{width:30px;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;font-size:13px}
+  .rk .n small{display:block;color:var(--faint);font-weight:500;font-size:11.5px}
+  .rk-h{padding:8px 2px 4px!important}
+  .rk-h .c,.rk-h .g{color:var(--faint);font-size:10.5px;font-weight:700;letter-spacing:.04em}
 </style>
 </head>
 <body>
@@ -451,12 +458,24 @@ async function seasonMatches(sc, force = false) {
   return state.season[sc];
 }
 /* Live-Update: aktuellen Spieltag frisch laden und in die Saisondaten einmischen */
+const lastChange = {};
 async function refreshCurrent(sc) {
+  // Erst fragen, ob sich am aktuellen Spieltag überhaupt etwas geändert hat (sehr kleine Antwort)
+  try {
+    const g = await get(`/getcurrentgroup/${sc}`, 600_000);
+    if (g?.groupOrderID) {
+      const lc = JSON.stringify(await get(`/getlastchangedate/${sc}/${SEASON}/${g.groupOrderID}`, 0, true));
+      const key = sc + ':' + g.groupOrderID;
+      if (lastChange[key] === lc) return false;
+      lastChange[key] = lc;
+    }
+  } catch {}
   const cur = await get(`/getmatchdata/${sc}`, 0, true);
   const list = state.season[sc] || [];
   const byId = new Map(list.map(m => [m.matchID, m]));
   (cur || []).forEach(m => byId.set(m.matchID, m));
   state.season[sc] = [...byId.values()];
+  return true;
 }
 const loading = '<div class="empty"><span class="spin"></span></div>';
 
@@ -577,7 +596,20 @@ async function tableHtml(sc, highlightId) {
   if (done.length) {
     const orders = (ms || []).map(m => m.group?.groupOrderID).filter(Number.isFinite);
     const half = orders.length ? Math.ceil(Math.max(...orders) / 2) : 0;
-    const parts = [['Heimtabelle', calcTable(done, 'home')], ['Auswärtstabelle', calcTable(done, 'away')]];
+    let parts = [['Heimtabelle', calcTable(done, 'home')], ['Auswärtstabelle', calcTable(done, 'away')]];
+    let official = false;
+    if (fdOn(sc)) {
+      try {
+        const st = await fdStandings(sc);
+        const H = (st.standings || []).find(x => x.type === 'HOME')?.table, A = (st.standings || []).find(x => x.type === 'AWAY')?.table;
+        if (H?.length && A?.length) {
+          // Lieblingsteams über den Namen wiederfinden, damit sie markiert bleiben
+          const fix = rows => rows.map(r => { const f = state.favs.find(x => fdMatch(x.name, [{ team: { name: r.fdName } }])); return { ...r, id: f ? f.teamId : r.id }; });
+          parts = [['Heimtabelle', fix(fdTableRows(H))], ['Auswärtstabelle', fix(fdTableRows(A))]];
+          official = true;
+        }
+      } catch {}
+    }
     if (half) {
       parts.push(['Hinrunde', calcTable(done.filter(m => m.group?.groupOrderID <= half))]);
       const rr = done.filter(m => m.group?.groupOrderID > half);
@@ -587,12 +619,13 @@ async function tableHtml(sc, highlightId) {
     html += `<div class="tgrid">${parts.map(([title], i) => `<button class="tbub glass" onclick="toggleSub('${uid}', ${i}, this)">${title}</button>`).join('')}</div>`;
     html += parts.map(([title, rows], i) => `<div class="subt hidden" id="${uid}-${i}">` +
       (rows && rows.length ? tableRows(rows, highlightId, false) : `<div class="glass empty">${title === 'Rückrunde' ? 'Die Rückrunde hat noch nicht begonnen.' : 'Noch keine Spiele.'}</div>`) + '</div>').join('');
-    html += '<div class="foot">Heim-, Auswärts-, Hin- und Rückrundentabelle sind aus den Ergebnissen berechnet.</div>';
+    html += official ? '<div class="foot">Heim- und Auswärtstabelle offiziell von football-data.org, Hin- und Rückrunde aus den Ergebnissen berechnet.</div>'
+      : '<div class="foot">Heim-, Auswärts-, Hin- und Rückrundentabelle sind aus den Ergebnissen berechnet.</div>';
   }
   return html;
 }
 function moreScorers(btn, dir) {
-  const box = btn.closest('.scorers'), rows = [...box.querySelectorAll('.rk')];
+  const box = btn.closest('.scorers'), rows = [...box.querySelectorAll('.rk:not(.rk-h)')];
   const shown = rows.filter(r => !r.classList.contains('hidden')).length;
   const n = dir > 0 ? Math.min(rows.length, shown + 5) : 5;
   rows.forEach((r, i) => r.classList.toggle('hidden', i >= n));
@@ -602,8 +635,10 @@ function moreScorers(btn, dir) {
 }
 async function statsHtml(sc) {
   let html = '';
+  let fdDone = false;
+  if (fdOn(sc)) { try { html += await fdScorersHtml(sc); fdDone = true; } catch {} }
   // Torjäger
-  try {
+  if (!fdDone) try {
     const g = (await get(`/getgoalgetters/${sc}/${SEASON}`, 600_000)).filter(x => x.goalCount > 0).sort((a, b) => b.goalCount - a.goalCount);
     if (g.length) {
       let rank = 0, prev = null;
@@ -1059,9 +1094,7 @@ async function fdCheckHtml(sc, olTable) {
   const code = fdCode(sc);
   if (!code || !afUseServer()) return '';
   try {
-    const key = 'fd:' + code, hit = store.get(key, null);
-    let st = hit && Date.now() - hit.t < 10 * 60_000 ? hit.d : null;
-    if (!st) { st = await srv(`/fd/competitions/${code}/standings`); store.set(key, { t: Date.now(), d: st }); }
+    const st = await fdStandings(sc);
     const tab = (st.standings || []).find(x => x.type === 'TOTAL')?.table || [];
     if (!tab.length) return '';
     const tok = s => norm(s).split(' ').filter(w => w.length > 3 && !/^(borussia|verein|sport|fussball)$/.test(w));
@@ -1077,6 +1110,64 @@ async function fdCheckHtml(sc, olTable) {
       ? `<div class="check warn"><b>Abweichung zu football-data.org</b>${diffs.map(d => `<div>${d}</div>`).join('')}<small>Meist fehlt bei OpenLigaDB ein Ergebnis oder es wurde falsch eingetragen.</small></div>`
       : `<div class="check ok">Stimmt mit football-data.org überein</div>`;
   } catch { return ''; }
+}
+
+
+/* ---------- football-data.org: offizielle Daten für große Ligen (über den eigenen Server) ---------- */
+async function fdGet(path, ttl) {
+  const key = 'fd:' + path, hit = store.get(key, null);
+  if (hit && Date.now() - hit.t < ttl) return hit.d;
+  try {
+    const d = await srv('/fd' + path);
+    store.set(key, { t: Date.now(), d });
+    return d;
+  } catch (e) { if (hit) return hit.d; throw e; }
+}
+const fdOn = sc => !!(fdCode(sc) && afUseServer());
+async function fdStandings(sc) { return fdGet(`/competitions/${fdCode(sc)}/standings`, 10 * 60_000); }
+// OpenLigaDB-Team und football-data.org-Team über die Namen zusammenbringen
+function fdMatch(name, list, get = x => x.team) {
+  const tok = s => norm(s).split(' ').filter(w => w.length > 3 && !/^(borussia|verein|sport|fussball|club)$/.test(w));
+  const mine = tok(name);
+  const best = list.map(x => ({ x, sc: tok(get(x).name + ' ' + (get(x).shortName || '')).filter(w => mine.includes(w)).length })).sort((a, b) => b.sc - a.sc)[0];
+  return best && best.sc ? best.x : null;
+}
+function fdTableRows(tab) {
+  return tab.map(r => ({ id: null, fdName: r.team.name, name: r.team.shortName || r.team.name, icon: r.team.crest, sp: r.playedGames, td: r.goalDifference, pts: r.points }));
+}
+async function fdScorersHtml(sc) {
+  const d = await fdGet(`/competitions/${fdCode(sc)}/scorers?limit=30`, 60 * 60_000);
+  const g = (d.scorers || []).filter(x => x.goals > 0);
+  if (!g.length) throw new Error('leer');
+  let rank = 0, prev = null;
+  return `<div class="day">Torjäger <small class="meta">offiziell · football-data.org</small></div><div class="glass list scorers">
+    <div class="rk rk-h"><span class="p"></span><span class="n"></span><span class="c">Sp</span><span class="c">V</span><span class="c">11m</span><span class="g">T</span></div>
+    ${g.map((x, i) => { if (x.goals !== prev) { rank = i + 1; prev = x.goals; }
+      return `<div class="rk ${i >= 5 ? 'hidden' : ''}"><span class="p">${rank}</span><span class="n">${esc(x.player.name)}<small>${esc(x.team?.shortName || x.team?.name || '')}</small></span><span class="c">${x.playedMatches ?? '–'}</span><span class="c">${x.assists ?? 0}</span><span class="c">${x.penalties ?? 0}</span><span class="g">${x.goals}</span></div>`; }).join('')}
+    ${g.length > 5 ? `<div class="morebar"><button class="morebtn" data-a="more" onclick="moreScorers(this, 1)">5 weitere</button><button class="morebtn hidden" data-a="less" onclick="moreScorers(this, -1)">Zuklappen</button></div>` : ''}</div>
+    <div class="foot">Sp = Einsätze, V = Vorlagen, 11m = davon Elfmeter, T = Tore</div>`;
+}
+const NAT_DE = { Germany: 'Deutschland', France: 'Frankreich', Spain: 'Spanien', Netherlands: 'Niederlande', Austria: 'Österreich', Switzerland: 'Schweiz', Belgium: 'Belgien',
+  Croatia: 'Kroatien', Denmark: 'Dänemark', Brazil: 'Brasilien', Italy: 'Italien', 'Korea Republic': 'Südkorea', Turkey: 'Türkei', Türkiye: 'Türkei', Poland: 'Polen', Sweden: 'Schweden',
+  Norway: 'Norwegen', Hungary: 'Ungarn', 'Czech Republic': 'Tschechien', Czechia: 'Tschechien', Argentina: 'Argentinien', Morocco: 'Marokko', Canada: 'Kanada', 'United States': 'USA', Ukraine: 'Ukraine', Scotland: 'Schottland', Wales: 'Wales', Japan: 'Japan', Portugal: 'Portugal', England: 'England' };
+async function fdSquadHtml(f) {
+  const st = await fdStandings(f.shortcut);
+  const row = fdMatch(f.name, (st.standings || []).find(x => x.type === 'TOTAL')?.table || []);
+  if (!row) throw new Error('Team nicht gefunden');
+  const t = await fdGet(`/teams/${row.team.id}`, 24 * 3600_000);
+  const squad = t.squad || [];
+  if (!squad.length) throw new Error('leer');
+  const POS = { Goalkeeper: 'Tor', Defence: 'Abwehr', Midfield: 'Mittelfeld', Offence: 'Angriff' };
+  const groupOf = p => POS[p] || (/keeper/i.test(p) ? 'Tor' : /back|defen/i.test(p) ? 'Abwehr' : /midfield/i.test(p) ? 'Mittelfeld' : /forward|wing|offen|striker/i.test(p) ? 'Angriff' : 'Sonstige');
+  const groups = {};
+  squad.forEach(p => (groups[groupOf(p.position || '')] ||= []).push(p));
+  const age = d => { if (!d) return ''; const b = new Date(d), n = new Date(); let a = n.getFullYear() - b.getFullYear(); if (n < new Date(n.getFullYear(), b.getMonth(), b.getDate())) a--; return a; };
+  let html = t.coach?.name ? `<div class="glass list"><div class="kv"><span>Trainer</span><b>${esc(t.coach.name)}</b></div>${t.venue ? `<div class="kv"><span>Stadion</span><b>${esc(t.venue)}</b></div>` : ''}</div>` : '';
+  ['Tor', 'Abwehr', 'Mittelfeld', 'Angriff', 'Sonstige'].forEach(gk => {
+    const ps = groups[gk]; if (!ps) return;
+    html += `<div class="day">${gk}</div><div class="glass list">${ps.map(p => `<div class="kv"><span style="color:var(--text);font-weight:600">${esc(p.name)}</span><b class="meta" style="font-weight:500">${esc(NAT_DE[p.nationality] || p.nationality || '')}${p.dateOfBirth ? ' · ' + age(p.dateOfBirth) + ' J.' : ''}</b></div>`).join('')}</div>`;
+  });
+  return html + '<div class="foot">Kader von football-data.org</div>';
 }
 
 /* ---------- Countdown zum nächsten Spiel deiner Teams ---------- */
@@ -1241,7 +1332,7 @@ function subline(sc) {
 
 async function renderDetail(el) {
   const d = ui.detail, my = ++ui.token;
-  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Statistiken'] : ['Spiele', 'Tabelle', 'Statistiken']) : ['Spiele', 'Tabelle', 'Verlauf', 'Programm'];
+  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Statistiken'] : ['Spiele', 'Tabelle', 'Statistiken']) : (fdOn(d.team?.shortcut) ? ['Spiele', 'Tabelle', 'Verlauf', 'Programm', 'Kader'] : ['Spiele', 'Tabelle', 'Verlauf', 'Programm']);
   if (!segs.includes(d.seg)) d.seg = segs[0];
   el.innerHTML = `<div class="segs glass">${segs.map(s => `<button class="${s === d.seg ? 'on' : ''}" onclick="setSeg('${s}')">${s}</button>`).join('')}</div><div id="segBody">${loading}</div>`;
   let body;
@@ -1249,7 +1340,7 @@ async function renderDetail(el) {
     body = d.seg === 'Spiele' ? await matchdayHtml(d.sc, d, 'stepDetail') : d.seg === 'Tabelle' ? await tableHtml(d.sc) : await statsHtml(d.sc);
   } else {
     const f = d.team;
-    body = d.seg === 'Spiele' ? await teamGamesHtml(f) : d.seg === 'Verlauf' ? await trendHtml(f) : d.seg === 'Programm' ? await programHtml(f) : await tableHtml(f.shortcut, f.teamId);
+    body = d.seg === 'Spiele' ? await teamGamesHtml(f) : d.seg === 'Verlauf' ? await trendHtml(f) : d.seg === 'Programm' ? await programHtml(f) : d.seg === 'Kader' ? await fdSquadHtml(f).catch(() => '<div class="glass empty">Kader konnte nicht geladen werden.</div>') : await tableHtml(f.shortcut, f.teamId);
   }
   if (my === ui.token && ui.detail === d) document.getElementById('segBody').innerHTML = body;
 }
@@ -1407,8 +1498,9 @@ async function tick() {
   const soon = m => { const k = kickoff(m) - Date.now(); return k < 10 * 60_000 && k > -150 * 60_000 && !finished(m); };
   const hot = Object.keys(state.season).filter(sc => (state.season[sc] || []).some(soon));
   if (!hot.length) { if (ui.match && isLive(MATCHES.get(ui.match.id) || {})) renderMatch(false); return; }
-  await Promise.all(hot.map(sc => refreshCurrent(sc).catch(() => {})));
+  const changed = (await Promise.all(hot.map(sc => refreshCurrent(sc).catch(() => false)))).some(Boolean);
   if (ui.match) { if (isLive(MATCHES.get(ui.match.id) || {})) renderMatch(false); return; }
+  if (!changed) { const el = document.getElementById('status'); if (el && state.view === 'home') updateLiveBadge(Object.values(state.season).flat()); return; }
   if (state.view === 'home') renderHome();
   else if (state.view === 'games' && hot.includes(state.gamesLeague)) renderGames();
   else if (state.view === 'comps' && (!ui.detail || ui.detail.seg === 'Spiele')) renderComps();
