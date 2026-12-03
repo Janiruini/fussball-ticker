@@ -264,6 +264,31 @@
   .tbub{border-radius:999px!important;padding:12px 8px;font-size:14px;font-weight:650;color:var(--muted)}
   .tbub.on{color:#03140a;background:var(--green)!important;box-shadow:none}
   .subt{margin-top:12px}
+  .check{margin-top:10px;border-radius:16px;padding:10px 14px;font-size:13px}
+  .check.ok{color:var(--green);background:rgba(30,215,96,.08)}
+  .check.ok::before{content:"✓ ";font-weight:800}
+  .check.warn{color:#ffd27a;background:rgba(255,190,60,.1)}
+  .check.warn b{display:block;margin-bottom:4px}
+  .check.warn small{display:block;color:var(--muted);margin-top:6px}
+  .cd{display:flex;align-items:center;gap:14px;padding:14px 16px;margin-top:14px;cursor:pointer}
+  .cd-l{display:flex;align-items:center;gap:4px;flex:none}
+  .cd-l .logo{width:34px;height:34px}
+  .cd-vs{color:var(--faint);font-weight:700}
+  .cd-r{min-width:0}
+  .cd-r small{display:block;color:var(--muted);font-size:11.5px;font-weight:600}
+  .cd-r b{display:block;font-size:21px;font-weight:800;letter-spacing:-.02em;margin:1px 0}
+  .cd-r span{display:block;color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chart{width:100%;height:auto;display:block}
+  .chart text{fill:rgba(244,246,245,.45);font-size:10px;font-weight:600}
+  .chart-x{text-align:center;color:var(--faint);font-size:11px;margin-top:-2px}
+  .prog{display:flex;align-items:center;gap:10px;padding:10px 0;cursor:pointer}
+  .prog + .prog{box-shadow:0 -1px 0 rgba(255,255,255,.055)}
+  .prog-d{width:46px;font-weight:700;font-variant-numeric:tabular-nums;font-size:13px}
+  .prog-d small{display:block;color:var(--faint);font-weight:500;font-size:10.5px}
+  .prog-h{width:22px;height:22px;border-radius:7px;background:rgba(255,255,255,.08);display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--muted)}
+  .prog-n{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .prog-p{min-width:36px;text-align:center;border-radius:9px;padding:3px 6px;font-weight:800;font-size:13px;font-variant-numeric:tabular-nums}
+  .segs button{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -448,6 +473,7 @@ async function renderHome() {
   if (!state.favs.length) {
     html += `<div class="glass empty" style="margin-top:14px">Wähle deine Teams, dann erscheinen hier ihre Spiele und Live-Stände.<br><button class="cta" onclick="show('settings')">Teams auswählen</button></div>`;
   } else {
+    html += countdownHtml(all);
     html += '<div class="h">Deine Teams</div><div class="rail">';
     for (const f of state.favs) {
       const ms = scs.flatMap(s => state.season[s] || [])
@@ -543,6 +569,7 @@ async function tableHtml(sc, highlightId) {
     const t = await get(`/getbltable/${sc}/${SEASON}`, 300_000);
     if (!t.length) throw 0;
     html = tableRows(t.map(r => ({ id: r.teamInfoId, name: r.shortName || r.teamName, icon: r.teamIconUrl, sp: r.matches, td: r.goalDiff, pts: r.points })), highlightId, true);
+    html += await fdCheckHtml(sc, t);
   } catch { return '<div class="glass empty">Für diesen Wettbewerb gibt es keine Tabelle.</div>'; }
   let ms = state.season[sc];
   if (!ms) ms = await seasonMatches(sc).catch(() => []);
@@ -1015,6 +1042,138 @@ function openTeamFromMatch(id) {
   history.replaceState({ layer: 'detail' }, ''); show('comps');
 }
 
+
+/* ---------- Abgleich mit football-data.org (über den eigenen Server) ---------- */
+function fdCode(sc) {
+  if (sc === 'bl1') return 'BL1';
+  const n = (leagueOf(sc).name || '').toLowerCase();
+  if (/champions/.test(n)) return 'CL';
+  if (/premier league/.test(n)) return 'PL';
+  if (/la ?liga|primera/.test(n)) return 'PD';
+  if (/serie a/.test(n)) return 'SA';
+  if (/ligue 1/.test(n)) return 'FL1';
+  if (/eredivisie/.test(n)) return 'DED';
+  return null;
+}
+async function fdCheckHtml(sc, olTable) {
+  const code = fdCode(sc);
+  if (!code || !afUseServer()) return '';
+  try {
+    const key = 'fd:' + code, hit = store.get(key, null);
+    let st = hit && Date.now() - hit.t < 10 * 60_000 ? hit.d : null;
+    if (!st) { st = await srv(`/fd/competitions/${code}/standings`); store.set(key, { t: Date.now(), d: st }); }
+    const tab = (st.standings || []).find(x => x.type === 'TOTAL')?.table || [];
+    if (!tab.length) return '';
+    const tok = s => norm(s).split(' ').filter(w => w.length > 3 && !/^(borussia|verein|sport|fussball)$/.test(w));
+    const diffs = [];
+    olTable.forEach(r => {
+      const mine = tok(r.teamName);
+      const best = tab.map(x => ({ x, sc: tok(x.team.name + ' ' + (x.team.shortName || '')).filter(w => mine.includes(w)).length })).sort((a, b) => b.sc - a.sc)[0];
+      if (!best || !best.sc) return;
+      const o = best.x;
+      if (o.points !== r.points || o.playedGames !== r.matches) diffs.push(`${esc(r.shortName || r.teamName)}: hier ${r.points} Pkt / ${r.matches} Sp., offiziell ${o.points} Pkt / ${o.playedGames} Sp.`);
+    });
+    return diffs.length
+      ? `<div class="check warn"><b>Abweichung zu football-data.org</b>${diffs.map(d => `<div>${d}</div>`).join('')}<small>Meist fehlt bei OpenLigaDB ein Ergebnis oder es wurde falsch eingetragen.</small></div>`
+      : `<div class="check ok">Stimmt mit football-data.org überein</div>`;
+  } catch { return ''; }
+}
+
+/* ---------- Countdown zum nächsten Spiel deiner Teams ---------- */
+function fmtCountdown(ms) {
+  if (ms <= 0) return 'gleich geht es los';
+  const d = Math.floor(ms / 86_400_000), h = Math.floor(ms % 86_400_000 / 3_600_000), m = Math.floor(ms % 3_600_000 / 60_000);
+  return d ? `in ${d} ${d === 1 ? 'Tag' : 'Tagen'}, ${h} Std.` : h ? `in ${h} Std. ${m} Min.` : `in ${m} Min.`;
+}
+function countdownHtml(all) {
+  const ids = new Set(state.favs.map(f => f.teamId));
+  const mine = all.filter(m => ids.has(m.team1?.teamId) || ids.has(m.team2?.teamId));
+  if (mine.some(isLive)) return '';
+  const next = mine.filter(m => !finished(m) && kickoff(m) > Date.now()).sort((a, b) => kickoff(a) - kickoff(b))[0];
+  if (!next) return '';
+  const k = kickoff(next), t1 = next.team1, t2 = next.team2;
+  return `<div class="glass cd" onclick="openMatch(${next.matchID})">
+    <div class="cd-l">${img(t1.teamIconUrl)}<span class="cd-vs">–</span>${img(t2.teamIconUrl)}</div>
+    <div class="cd-r"><small>Nächstes Spiel · ${esc(cleanName(next.leagueName || ''))}</small>
+      <b id="cdText" data-ts="${k.getTime()}">${fmtCountdown(k - Date.now())}</b>
+      <span>${esc(t1.shortName || t1.teamName)} – ${esc(t2.shortName || t2.teamName)} · ${relDay(k)}, ${fmtTime(k)} Uhr</span></div></div>`;
+}
+setInterval(() => { const el = document.getElementById('cdText'); if (el) el.textContent = fmtCountdown(+el.dataset.ts - Date.now()); }, 30_000);
+
+/* ---------- Tabellenverlauf als Kurve ---------- */
+async function trendHtml(f) {
+  const sc = f.shortcut;
+  let ms = state.season[sc] || await seasonMatches(sc).catch(() => []);
+  const done = ms.filter(m => finished(m) && score(m) && Number.isFinite(m.group?.groupOrderID));
+  const orders = [...new Set(done.map(m => m.group.groupOrderID))].sort((a, b) => a - b);
+  if (orders.length < 2) return '<div class="glass empty">Noch zu wenige Spieltage für einen Verlauf.</div>';
+  const teams = new Set(); ms.forEach(m => { teams.add(m.team1?.teamId); teams.add(m.team2?.teamId); });
+  const n = teams.size;
+  const pts = orders.map(o => {
+    const t = calcTable(done.filter(m => m.group.groupOrderID <= o));
+    const i = t.findIndex(r => r.id === f.teamId);
+    return i < 0 ? null : { o, pos: i + 1, pts: t[i].pts };
+  }).filter(Boolean);
+  if (pts.length < 2) return '<div class="glass empty">Für dieses Team gibt es noch keinen Verlauf.</div>';
+  const W = 340, H = 230, L = 30, R = 12, T = 14, B = 28;
+  const x = o => L + (o - orders[0]) / Math.max(1, orders[orders.length - 1] - orders[0]) * (W - L - R);
+  const y = p => T + (p - 1) / Math.max(1, n - 1) * (H - T - B);
+  const ticksY = [1, Math.ceil(n / 4), Math.ceil(n / 2), Math.ceil(3 * n / 4), n].filter((v, i, a) => a.indexOf(v) === i);
+  const step = orders.length > 20 ? 5 : orders.length > 10 ? 2 : 1;
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.o).toFixed(1)},${y(p.pos).toFixed(1)}`).join(' ');
+  const area = line + ` L${x(pts[pts.length - 1].o).toFixed(1)},${H - B} L${x(pts[0].o).toFixed(1)},${H - B} Z`;
+  const last = pts[pts.length - 1], best = Math.min(...pts.map(p => p.pos)), worst = Math.max(...pts.map(p => p.pos));
+  const svg = `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Tabellenplatz nach Spieltag">
+    <defs><linearGradient id="tg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#1ed760" stop-opacity=".35"/><stop offset="1" stop-color="#1ed760" stop-opacity="0"/></linearGradient></defs>
+    ${ticksY.map(p => `<line x1="${L}" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="rgba(255,255,255,.08)"/><text x="${L - 8}" y="${y(p) + 4}" text-anchor="end">${p}.</text>`).join('')}
+    ${orders.filter((o, i) => i % step === 0 || i === orders.length - 1).map(o => `<text x="${x(o)}" y="${H - 8}" text-anchor="middle">${o}</text>`).join('')}
+    <path d="${area}" fill="url(#tg)"/>
+    <path d="${line}" fill="none" stroke="#1ed760" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    ${pts.map(p => `<circle cx="${x(p.o)}" cy="${y(p.pos)}" r="${p === last ? 4.5 : 2.5}" fill="${p === last ? '#fff' : '#1ed760'}"/>`).join('')}
+  </svg>`;
+  return `<div class="glass" style="padding:14px 10px 6px">${svg}<div class="chart-x">Spieltag</div></div>
+    <div class="glass list" style="margin-top:12px">
+      <div class="kv"><span>Aktuell</span><b>${last.pos}. Platz · ${last.pts} Pkt</b></div>
+      <div class="kv"><span>Beste Platzierung</span><b>${best}.</b></div>
+      <div class="kv"><span>Schlechteste Platzierung</span><b>${worst}.</b></div>
+    </div><div class="foot">Aus den Ergebnissen von OpenLigaDB berechnet.</div>`;
+}
+
+/* ---------- Restprogramm ---------- */
+async function programHtml(f) {
+  const sc = f.shortcut;
+  let ms = state.season[sc] || await seasonMatches(sc).catch(() => []);
+  const left = ms.filter(m => !finished(m) && !isLive(m)).sort((a, b) => kickoff(a) - kickoff(b));
+  const mine = left.filter(m => m.team1?.teamId === f.teamId || m.team2?.teamId === f.teamId);
+  if (!mine.length) return '<div class="glass empty">Keine offenen Spiele mehr in diesem Wettbewerb.</div>';
+  let table = [];
+  try { table = await get(`/getbltable/${sc}/${SEASON}`, 300_000); } catch {}
+  if (!table.length) table = calcTable(ms.filter(m => finished(m) && score(m))).map(r => ({ teamInfoId: r.id }));
+  const posOf = id => { const i = table.findIndex(r => r.teamInfoId === id); return i < 0 ? null : i + 1; };
+  const n = table.length || 18;
+  // Durchschnittlicher Tabellenplatz der restlichen Gegner – für alle Teams, um einordnen zu können
+  const avg = new Map();
+  table.forEach(r => {
+    const games = left.filter(m => m.team1?.teamId === r.teamInfoId || m.team2?.teamId === r.teamInfoId);
+    const ps = games.map(m => posOf(m.team1.teamId === r.teamInfoId ? m.team2.teamId : m.team1.teamId)).filter(Boolean);
+    if (ps.length) avg.set(r.teamInfoId, ps.reduce((a, b) => a + b, 0) / ps.length);
+  });
+  const myAvg = avg.get(f.teamId);
+  const rank = myAvg == null ? null : [...avg.values()].filter(v => v < myAvg).length + 1;   // 1 = schwerstes Restprogramm
+  const hue = p => p == null ? 0 : Math.round((p - 1) / Math.max(1, n - 1) * 120);          // rot (stark) bis grün (schwach)
+  let html = myAvg != null ? `<div class="glass list">
+      <div class="kv"><span>Ø Tabellenplatz der Gegner</span><b>${myAvg.toFixed(1).replace('.', ',')}</b></div>
+      <div class="kv"><span>Schwierigkeit</span><b>Platz ${rank} von ${avg.size} <em class="meta" style="font-style:normal">(1 = schwerstes)</em></b></div>
+    </div>` : '';
+  html += `<div class="day">Noch ${mine.length} Spiel${mine.length === 1 ? '' : 'e'}</div><div class="glass list">${mine.map(m => {
+    const home = m.team1.teamId === f.teamId, opp = home ? m.team2 : m.team1, p = posOf(opp.teamId), k = kickoff(m);
+    return `<div class="prog" onclick="openMatch(${m.matchID})"><span class="prog-d">${m.group?.groupOrderID ? m.group.groupOrderID + '.' : ''}<small>${k.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })}</small></span>
+      <span class="prog-h">${home ? 'H' : 'A'}</span>${img(opp.teamIconUrl)}<span class="prog-n">${esc(opp.shortName || opp.teamName)}</span>
+      <span class="prog-p" style="background:hsl(${hue(p)} 70% 45% / .25);color:hsl(${hue(p)} 80% 70%)">${p ? p + '.' : '–'}</span></div>`;
+  }).join('')}</div><div class="foot">H = Heimspiel, A = Auswärtsspiel. Farbe: rot = Gegner oben in der Tabelle, grün = unten.</div>`;
+  return html;
+}
+
 /* ---------- Tab „Spiele“ ---------- */
 const gamesCtx = { idx: null };
 async function renderGames() {
@@ -1082,7 +1241,7 @@ function subline(sc) {
 
 async function renderDetail(el) {
   const d = ui.detail, my = ++ui.token;
-  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Statistiken'] : ['Spiele', 'Tabelle', 'Statistiken']) : ['Spiele', 'Tabelle'];
+  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Statistiken'] : ['Spiele', 'Tabelle', 'Statistiken']) : ['Spiele', 'Tabelle', 'Verlauf', 'Programm'];
   if (!segs.includes(d.seg)) d.seg = segs[0];
   el.innerHTML = `<div class="segs glass">${segs.map(s => `<button class="${s === d.seg ? 'on' : ''}" onclick="setSeg('${s}')">${s}</button>`).join('')}</div><div id="segBody">${loading}</div>`;
   let body;
@@ -1090,7 +1249,7 @@ async function renderDetail(el) {
     body = d.seg === 'Spiele' ? await matchdayHtml(d.sc, d, 'stepDetail') : d.seg === 'Tabelle' ? await tableHtml(d.sc) : await statsHtml(d.sc);
   } else {
     const f = d.team;
-    body = d.seg === 'Spiele' ? await teamGamesHtml(f) : await tableHtml(f.shortcut, f.teamId);
+    body = d.seg === 'Spiele' ? await teamGamesHtml(f) : d.seg === 'Verlauf' ? await trendHtml(f) : d.seg === 'Programm' ? await programHtml(f) : await tableHtml(f.shortcut, f.teamId);
   }
   if (my === ui.token && ui.detail === d) document.getElementById('segBody').innerHTML = body;
 }
