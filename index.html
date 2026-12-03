@@ -257,9 +257,13 @@
   .sw{color:var(--muted);font-weight:700;font-size:12px;text-align:center}
   .kv-t{display:flex;align-items:center;gap:7px}
   .kv-t em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
-  .scorers .rk.more{display:none}
-  .scorers.open .rk.more{display:flex}
-  .morebtn{width:100%;border:0;background:none;color:var(--green);font-weight:650;font-size:14px;padding:12px 0 10px;box-shadow:0 -1px 0 rgba(255,255,255,.055)}
+  .morebar{display:flex;box-shadow:0 -1px 0 rgba(255,255,255,.055)}
+  .morebtn{flex:1;border:0;background:none;color:var(--green);font-weight:650;font-size:14px;padding:12px 0 10px}
+  .morebtn + .morebtn:not(.hidden){box-shadow:-1px 0 0 rgba(255,255,255,.055)}
+  .tgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+  .tbub{border-radius:999px!important;padding:12px 8px;font-size:14px;font-weight:650;color:var(--muted)}
+  .tbub.on{color:#03140a;background:var(--green)!important;box-shadow:none}
+  .subt{margin-top:12px}
 </style>
 </head>
 <body>
@@ -356,12 +360,21 @@ function isLive(m) {
   const k = kickoff(m).getTime(), n = Date.now();
   return n >= k && n < k + 150 * 60_000;   // max. 2,5 h nach Anpfiff (inkl. Verlängerung)
 }
+// Tore in echter Reihenfolge (die Liste von OpenLigaDB ist nicht immer sortiert)
+const sortedGoals = m => (m.goals || []).filter(g => g.scoreTeam1 != null && g.scoreTeam2 != null)
+  .slice().sort((a, b) => (a.scoreTeam1 + a.scoreTeam2) - (b.scoreTeam1 + b.scoreTeam2) || (a.matchMinute ?? 0) - (b.matchMinute ?? 0));
 function score(m) {
-  const goals = m.goals || [];
-  if (goals.length) { const g = goals[goals.length - 1]; return [g.scoreTeam1, g.scoreTeam2]; }
-  const res = (m.matchResults || []).slice().sort((a, b) => (b.resultOrderID ?? 0) - (a.resultOrderID ?? 0));
-  const end = res.find(r => r.resultTypeID === 2) || res[0];
+  const res = m.matchResults || [];
+  const end = res.find(r => r.resultTypeID === 2);
+  if (finished(m) && end) return [end.pointsTeam1, end.pointsTeam2];
+  const goals = sortedGoals(m);
+  const g = goals[goals.length - 1];
+  const fromGoals = g ? [g.scoreTeam1, g.scoreTeam2] : null;
+  if (end && fromGoals) return (end.pointsTeam1 + end.pointsTeam2 >= g.scoreTeam1 + g.scoreTeam2) ? [end.pointsTeam1, end.pointsTeam2] : fromGoals;
   if (end) return [end.pointsTeam1, end.pointsTeam2];
+  if (fromGoals) return fromGoals;
+  const any = res.slice().sort((a, b) => (b.resultOrderID ?? 0) - (a.resultOrderID ?? 0))[0];
+  if (any) return [any.pointsTeam1, any.pointsTeam2];
   return (finished(m) || isLive(m)) ? [0, 0] : null;
 }
 function halftime(m) {
@@ -397,8 +410,8 @@ function matchRow(m, { showDate = false, showLeague = false, year = false } = {}
     mid = `<div class="sc time"><b>${fmtTime(k)}</b><em>${showDate ? relDay(k) : ''}</em></div>`;
   }
   const t1 = m.team1 || {}, t2 = m.team2 || {};
-  const goals = (live || finished(m)) && (m.goals || []).length
-    ? `<div class="goals">${m.goals.map(g => `${esc(g.goalGetterName || '?')}${g.matchMinute ? ' ' + g.matchMinute + "'" : ''}`).join('  ·  ')}</div>` : '';
+  const goals = (live || finished(m)) && sortedGoals(m).length
+    ? `<div class="goals">${sortedGoals(m).map(g => `${esc(g.goalGetterName || '?')}${g.matchMinute ? ' ' + g.matchMinute + "'" : ''}`).join('  ·  ')}</div>` : '';
   const lg = showLeague ? `<div class="comp">${esc(m.leagueName || '')}</div>` : '';
   return `<div class="match" onclick="openMatch(${m.matchID})">${lg}
     <div class="team r ${isFav(t1.teamId) ? 'is-fav' : ''}"><span>${esc(t1.shortName || t1.teamName)}</span>${img(t1.teamIconUrl)}</div>
@@ -518,6 +531,12 @@ function calcTable(ms, side) {
   return [...T.values()].filter(r => r.sp).map(r => ({ ...r, td: r.gf - r.ga }))
     .sort((x, y) => y.pts - x.pts || y.td - x.td || y.gf - x.gf || x.name.localeCompare(y.name, 'de'));
 }
+function toggleSub(uid, i, btn) {
+  const el = document.getElementById(`${uid}-${i}`), open = el.classList.contains('hidden');
+  document.querySelectorAll(`[id^="${uid}-"]`).forEach(x => x.classList.add('hidden'));
+  btn.parentElement.querySelectorAll('.tbub').forEach(b => b.classList.remove('on'));
+  if (open) { el.classList.remove('hidden'); btn.classList.add('on'); }
+}
 async function tableHtml(sc, highlightId) {
   let html;
   try {
@@ -537,11 +556,22 @@ async function tableHtml(sc, highlightId) {
       const rr = done.filter(m => m.group?.groupOrderID > half);
       parts.push(['Rückrunde', rr.length ? calcTable(rr) : null]);
     }
-    html += parts.map(([title, rows]) => `<div class="day" style="margin-top:26px">${title}</div>` +
-      (rows && rows.length ? tableRows(rows, highlightId, false) : `<div class="glass empty">${title === "Rückrunde" ? "Die Rückrunde hat noch nicht begonnen." : "Noch keine Spiele."}</div>`)).join('');
+    const uid = 'st' + Math.random().toString(36).slice(2, 7);
+    html += `<div class="tgrid">${parts.map(([title], i) => `<button class="tbub glass" onclick="toggleSub('${uid}', ${i}, this)">${title}</button>`).join('')}</div>`;
+    html += parts.map(([title, rows], i) => `<div class="subt hidden" id="${uid}-${i}">` +
+      (rows && rows.length ? tableRows(rows, highlightId, false) : `<div class="glass empty">${title === 'Rückrunde' ? 'Die Rückrunde hat noch nicht begonnen.' : 'Noch keine Spiele.'}</div>`) + '</div>').join('');
     html += '<div class="foot">Heim-, Auswärts-, Hin- und Rückrundentabelle sind aus den Ergebnissen berechnet.</div>';
   }
   return html;
+}
+function moreScorers(btn, dir) {
+  const box = btn.closest('.scorers'), rows = [...box.querySelectorAll('.rk')];
+  const shown = rows.filter(r => !r.classList.contains('hidden')).length;
+  const n = dir > 0 ? Math.min(rows.length, shown + 5) : 5;
+  rows.forEach((r, i) => r.classList.toggle('hidden', i >= n));
+  box.querySelector('[data-a=more]').classList.toggle('hidden', n >= rows.length);
+  box.querySelector('[data-a=less]').classList.toggle('hidden', n <= 5);
+  if (dir < 0) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 async function statsHtml(sc) {
   let html = '';
@@ -551,8 +581,8 @@ async function statsHtml(sc) {
     if (g.length) {
       let rank = 0, prev = null;
       html += `<div class="day">Torjäger</div><div class="glass list scorers">${g.map((x, i) => { if (x.goalCount !== prev) { rank = i + 1; prev = x.goalCount; }
-        return `<div class="rk ${i >= 5 ? 'more' : ''}"><span class="p">${rank}</span><span class="n">${esc(x.goalGetterName)}</span><span class="g">${x.goalCount}</span></div>`; }).join('')}
-        ${g.length > 5 ? `<button class="morebtn" onclick="this.parentElement.classList.toggle('open');this.textContent=this.parentElement.classList.contains('open')?'Weniger anzeigen':'Alle ${g.length} anzeigen'">Alle ${g.length} anzeigen</button>` : ''}</div>`;
+        return `<div class="rk ${i >= 5 ? 'hidden' : ''}"><span class="p">${rank}</span><span class="n">${esc(x.goalGetterName)}</span><span class="g">${x.goalCount}</span></div>`; }).join('')}
+        ${g.length > 5 ? `<div class="morebar"><button class="morebtn" data-a="more" onclick="moreScorers(this, 1)">5 weitere</button><button class="morebtn hidden" data-a="less" onclick="moreScorers(this, -1)">Zuklappen</button></div>` : ''}</div>`;
     }
   } catch {}
   // Aus allen Spielen der Saison berechnet – kostet keinen zusätzlichen Abruf
@@ -707,7 +737,7 @@ function matchDetailHtml(m, extra) {
   html += `<div class="segs glass" style="margin-top:12px">${tabs.map(t => `<button class="${t === tab ? 'on' : ''}" onclick="setMatchTab('${t}')">${t}</button>`).join('')}</div>`;
   if (tab === 'Tore') {
   // Torverlauf
-  const goals = m.goals || [];
+  const goals = sortedGoals(m);
   if (goals.length) {
     html += `<div class="glass list tl">${goals.map((g, i) => {
       const side = goalSide(goals, i);
