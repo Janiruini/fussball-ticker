@@ -800,7 +800,7 @@ const AF = {
   token: store.get('afToken', ''),
   base: 'https://v3.football.api-sports.io',
   key: store.get('afKey', ''),
-  teams: store.get('afTeams', {}),        // OpenLigaDB-teamId -> API-Football-teamId
+  teams: store.get('afTeamsV', 0) === 2 ? store.get('afTeams', {}) : (store.set('afTeamsV', 2), store.set('afSynced', 0), {}),        // OpenLigaDB-teamId -> API-Football-teamId
   fixtures: store.get('afFix', {}),       // OpenLigaDB-matchID -> API-Football-fixtureId
   on: store.get('afOn', null),            // teamIds mit erweiterten Daten (null = alle Lieblingsteams)
   LIMIT: 95,
