@@ -233,6 +233,30 @@
   .h2h{display:grid;grid-template-columns:1fr 1fr 1fr;padding:14px 8px;text-align:center}
   .h2h b{display:block;font-size:26px;font-weight:800}
   .h2h span{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
+  .lu-wrap{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:14px 12px}
+  .lu-h{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:8px}
+  .lu-h b{font-size:13.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lu-h span{color:var(--green);font-weight:700;font-size:12px;white-space:nowrap}
+  .lu-p{display:flex;align-items:center;gap:7px;padding:4px 0;font-size:13px}
+  .lu-p i{font-style:normal;width:20px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;font-weight:700}
+  .lu-p span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+  .lu-p small{color:var(--faint);font-size:10.5px;font-weight:700}
+  .lu-p.sub span{color:var(--muted);font-weight:500}
+  .lu-sub{color:var(--faint);font-size:11px;font-weight:700;letter-spacing:.04em;margin:10px 0 2px}
+  .bar{padding:10px 0}
+  .bar + .bar{box-shadow:0 -1px 0 rgba(255,255,255,.055)}
+  .bar-t{display:flex;justify-content:space-between;align-items:center;font-size:13px}
+  .bar-t span{color:var(--muted)}
+  .bar-t b{font-variant-numeric:tabular-nums;min-width:34px}
+  .bar-t b:last-child{text-align:right}
+  .bar-b{display:flex;gap:4px;margin-top:7px;height:5px}
+  .bar-b i{display:block;border-radius:3px;background:var(--green)}
+  .bar-b i:last-child{background:rgba(255,255,255,.35)}
+  .card{width:12px;height:16px;border-radius:2px;background:#ffd60a;justify-self:center}
+  .card.red{background:#ff453a}
+  .sw{color:var(--muted);font-weight:700;font-size:12px;text-align:center}
+  .kv-t{display:flex;align-items:center;gap:7px}
+  .kv-t em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
 </style>
 </head>
 <body>
@@ -481,6 +505,58 @@ async function tableHtml(sc, highlightId) {
     }</table></div>`;
   } catch { return '<div class="glass empty">Für diesen Wettbewerb gibt es keine Tabelle.</div>'; }
 }
+async function statsHtml(sc) {
+  let html = '';
+  // Torjäger
+  try {
+    const g = (await get(`/getgoalgetters/${sc}/${SEASON}`, 600_000)).filter(x => x.goalCount > 0).sort((a, b) => b.goalCount - a.goalCount).slice(0, 10);
+    if (g.length) {
+      let rank = 0, prev = null;
+      html += `<div class="day">Torjäger</div><div class="glass list">${g.map((x, i) => { if (x.goalCount !== prev) { rank = i + 1; prev = x.goalCount; }
+        return `<div class="rk"><span class="p">${rank}</span><span class="n">${esc(x.goalGetterName)}</span><span class="g">${x.goalCount}</span></div>`; }).join('')}</div>`;
+    }
+  } catch {}
+  // Aus allen Spielen der Saison berechnet – kostet keinen zusätzlichen Abruf
+  let ms = state.season[sc];
+  if (!ms) ms = await seasonMatches(sc).catch(() => []);
+  const done = (ms || []).filter(m => finished(m) && score(m));
+  if (done.length) {
+    const T = new Map();
+    const t = x => { if (!T.has(x.teamId)) T.set(x.teamId, { team: x, hp: 0, ap: 0, hg: 0, ag: 0, gf: 0, ga: 0, cs: 0, n: 0, w: 0 }); return T.get(x.teamId); };
+    let goals = 0, hw = 0, dr = 0, aw = 0, pens = 0, owns = 0, big = null;
+    done.forEach(m => {
+      const [a, b] = score(m); goals += a + b;
+      const h = t(m.team1), g = t(m.team2);
+      h.n++; g.n++; h.gf += a; h.ga += b; g.gf += b; g.ga += a; h.hg += a; g.ag += b;
+      if (b === 0) h.cs++; if (a === 0) g.cs++;
+      if (a > b) { hw++; h.hp += 3; h.w++; } else if (a < b) { aw++; g.ap += 3; g.w++; } else { dr++; h.hp++; g.ap++; }
+      (m.goals || []).forEach(x => { if (x.isPenalty) pens++; if (x.isOwnGoal) owns++; });
+      if (!big || Math.abs(a - b) > Math.abs(big.s[0] - big.s[1]) || (Math.abs(a - b) === Math.abs(big.s[0] - big.s[1]) && a + b > big.s[0] + big.s[1])) big = { m, s: [a, b] };
+    });
+    const arr = [...T.values()];
+    const top = (f, desc = true) => arr.slice().sort((x, y) => desc ? f(y) - f(x) : f(x) - f(y))[0];
+    const row = (label, x, val) => `<div class="kv"><span>${label}</span><b class="kv-t">${img(x.team.teamIconUrl)}${esc(x.team.shortName || x.team.teamName)} <em>${val}</em></b></div>`;
+    const off = top(x => x.gf), def = top(x => x.ga / x.n, false), home = top(x => x.hp), away = top(x => x.ap), cs = top(x => x.cs);
+    html += `<div class="day">Teams</div><div class="glass list">
+      ${row('Beste Offensive', off, off.gf + ' Tore')}
+      ${row('Beste Defensive', def, def.ga + ' Gegentore')}
+      ${row('Heimstärkstes Team', home, home.hp + ' Pkt')}
+      ${row('Auswärtsstärkstes Team', away, away.ap + ' Pkt')}
+      ${row('Meiste Weiße Westen', cs, cs.cs + ' Spiele')}
+    </div>`;
+    const pct = n => Math.round(n / done.length * 100) + ' %';
+    html += `<div class="day">Saison in Zahlen</div><div class="glass list">
+      <div class="kv"><span>Gespielte Partien</span><b>${done.length}</b></div>
+      <div class="kv"><span>Tore</span><b>${goals} (Ø ${(goals / done.length).toFixed(2).replace('.', ',')} pro Spiel)</b></div>
+      <div class="kv"><span>Heimsiege · Remis · Auswärtssiege</span><b>${pct(hw)} · ${pct(dr)} · ${pct(aw)}</b></div>
+      ${pens ? `<div class="kv"><span>Elfmetertore</span><b>${pens}</b></div>` : ''}
+      ${owns ? `<div class="kv"><span>Eigentore</span><b>${owns}</b></div>` : ''}
+    </div>`;
+    if (big) html += `<div class="day">Höchster Sieg</div><div class="glass list">${matchRow(big.m, { showDate: true })}</div>`;
+  }
+  return html ? html + '<div class="foot">Berechnet aus den OpenLigaDB-Daten der Community – kann leicht von offiziellen Zahlen abweichen.</div>'
+    : '<div class="glass empty">Noch keine Statistiken für diesen Wettbewerb.</div>';
+}
 async function scorersHtml(sc) {
   try {
     const g = (await get(`/getgoalgetters/${sc}/${SEASON}`, 600_000)).filter(x => x.goalCount > 0)
@@ -588,7 +664,8 @@ function matchDetailHtml(m, extra) {
   </div>`;
 
   const tab = ui.match?.tab || 'Tore';
-  html += `<div class="segs glass" style="margin-top:12px">${['Tore', 'Infos'].map(t => `<button class="${t === tab ? 'on' : ''}" onclick="setMatchTab('${t}')">${t}</button>`).join('')}</div>`;
+  const tabs = afEnabledFor(m) ? ['Tore', 'Aufstellung', 'Statistik', 'Infos'] : ['Tore', 'Infos'];
+  html += `<div class="segs glass" style="margin-top:12px">${tabs.map(t => `<button class="${t === tab ? 'on' : ''}" onclick="setMatchTab('${t}')">${t}</button>`).join('')}</div>`;
   if (tab === 'Tore') {
   // Torverlauf
   const goals = m.goals || [];
@@ -606,6 +683,8 @@ function matchDetailHtml(m, extra) {
   } else {
     html += `<div class="glass empty">${live ? 'Noch keine Tore.' : `Anstoß ${relDay(k)} um ${fmtTime(k)} Uhr.`}</div>`;
   }
+  } else if (tab === 'Aufstellung' || tab === 'Statistik') {
+    html += afBlock(m, tab);
   } else {
 
   // Infos
@@ -638,9 +717,155 @@ function matchDetailHtml(m, extra) {
   }
   if (!extra) html += loading;
   }
-  html += `<div class="foot">Daten von OpenLigaDB (Community). Aufstellungen, Karten und Spielstatistiken gibt es dort nicht.</div>`;
+  html += afEnabledFor(m)
+    ? `<div class="foot">Tore & Infos: OpenLigaDB · Aufstellung & Statistik: API-Football (heute ${afUsage().n}/100 Abrufe)</div>`
+    : `<div class="foot">Daten von OpenLigaDB (Community). Aufstellungen und Statistiken gibt es für deine Teams, wenn du in „Auswahl“ einen API-Football-Schlüssel hinterlegst.</div>`;
   return html;
 }
+
+/* ---------- API-Football (optional, nur für ausgewählte Teams) ----------
+   Der Schlüssel liegt nur im Browser deines Handys (localStorage), nie im Repo.
+   Pro Spiel höchstens 2 Abrufe (Spiel suchen + Details), alles wird zwischengespeichert. */
+const AF = {
+  base: 'https://v3.football.api-sports.io',
+  key: store.get('afKey', ''),
+  teams: store.get('afTeams', {}),        // OpenLigaDB-teamId -> API-Football-teamId
+  fixtures: store.get('afFix', {}),       // OpenLigaDB-matchID -> API-Football-fixtureId
+  on: store.get('afOn', null),            // teamIds mit erweiterten Daten (null = alle Lieblingsteams)
+  LIMIT: 95,
+};
+function afUsage() { const u = store.get('afUse', { d: '', n: 0 }); const d = new Date().toDateString(); return u.d === d ? u : { d, n: 0 }; }
+function afEnabledTeam(id) { return isFav(id) && (AF.on == null || AF.on.includes(id)); }
+function afEnabledFor(m) { return !!AF.key && (afEnabledTeam(m.team1?.teamId) || afEnabledTeam(m.team2?.teamId)); }
+async function af(path, ttl) {
+  const ck = 'af:' + path, hit = store.get(ck, null);
+  if (hit && (ttl === Infinity || Date.now() - hit.t < ttl)) return hit.r;
+  if (!AF.key) throw new Error('Kein API-Schlüssel hinterlegt.');
+  const u = afUsage();
+  if (u.n >= AF.LIMIT) throw new Error(`Tageslimit erreicht (${u.n} Abrufe heute). Morgen geht es weiter.`);
+  const r = await fetch(AF.base + path, { headers: { 'x-apisports-key': AF.key } });
+  u.n++; store.set('afUse', u);
+  const j = await r.json();
+  const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
+  if (errs && errs.length) throw new Error(errs.join(' '));
+  try { store.set(ck, { t: Date.now(), r: j.response }); } catch {}
+  return j.response;
+}
+const norm = t => (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+async function afTeamId(team) {
+  if (AF.teams[team.teamId]) return AF.teams[team.teamId];
+  const words = norm(team.teamName).split(' ').filter(w => w.length > 2 && !/^(fc|sv|vfb|vfl|tsg|msv|bsc|ev|e|v|1|04)$/.test(w));
+  const q = words.sort((a, b) => b.length - a.length)[0] || norm(team.teamName);
+  const res = await af(`/teams?search=${encodeURIComponent(q)}`, Infinity);
+  const target = new Set(norm(team.teamName).split(' '));
+  const best = res.map(x => {
+    const n = norm(x.team.name).split(' ');
+    let sc = n.filter(w => target.has(w)).length * 2 - n.filter(w => !target.has(w)).length;
+    if (x.team.country === 'Germany') sc += 2;
+    if (/\bii\b|\bu\d\d\b|women|frauen/.test(norm(x.team.name))) sc -= 5;
+    if (x.team.national) sc += (/deutschland|germany/.test(norm(team.teamName)) ? 5 : -5);
+    return { id: x.team.id, sc };
+  }).sort((a, b) => b.sc - a.sc)[0];
+  if (!best) throw new Error(`„${team.teamName}“ wurde bei API-Football nicht gefunden.`);
+  AF.teams[team.teamId] = best.id; store.set('afTeams', AF.teams);
+  return best.id;
+}
+async function afFixture(m) {
+  if (AF.fixtures[m.matchID]) return AF.fixtures[m.matchID];
+  const t = afEnabledTeam(m.team1.teamId) ? m.team1 : m.team2;
+  const id = await afTeamId(t);
+  const k = kickoff(m);
+  const day = `${k.getFullYear()}-${String(k.getMonth() + 1).padStart(2, '0')}-${String(k.getDate()).padStart(2, '0')}`;
+  const res = await af(`/fixtures?team=${id}&date=${day}&timezone=Europe/Berlin`, Infinity);
+  if (!res.length) throw new Error('Dieses Spiel gibt es bei API-Football nicht.');
+  AF.fixtures[m.matchID] = res[0].fixture.id; store.set('afFix', AF.fixtures);
+  return res[0].fixture.id;
+}
+async function loadAf(m) {
+  const st = ui.match.af = { state: 'loading' };
+  try {
+    const k = kickoff(m), mins = (k - Date.now()) / 60_000;
+    if (!finished(m) && mins > 90) throw new Error('Aufstellungen und Statistiken gibt es frühestens etwa eine Stunde vor Anpfiff.');
+    const fid = await afFixture(m);
+    const ttl = finished(m) ? Infinity : isLive(m) ? 120_000 : 15 * 60_000;
+    const r = await af(`/fixtures?id=${fid}`, ttl);
+    st.data = r[0]; st.state = 'ok';
+  } catch (e) { st.state = 'err'; st.msg = e.message || 'Fehler beim Abruf.'; }
+  if (ui.match && ui.match.af === st) setMatchTab(ui.match.tab);
+}
+const STAT_DE = { 'Shots on Goal': 'Schüsse aufs Tor', 'Shots off Goal': 'Schüsse daneben', 'Total Shots': 'Schüsse gesamt', 'Blocked Shots': 'Geblockte Schüsse',
+  'Shots insidebox': 'Schüsse im Strafraum', 'Shots outsidebox': 'Schüsse von außerhalb', 'Fouls': 'Fouls', 'Corner Kicks': 'Ecken', 'Offsides': 'Abseits',
+  'Ball Possession': 'Ballbesitz', 'Yellow Cards': 'Gelbe Karten', 'Red Cards': 'Rote Karten', 'Goalkeeper Saves': 'Paraden', 'Total passes': 'Pässe',
+  'Passes accurate': 'Angekommene Pässe', 'Passes %': 'Passquote', 'expected_goals': 'Expected Goals (xG)', 'goals_prevented': 'Verhinderte Tore' };
+function afBlock(m, tab) {
+  const a = ui.match.af;
+  if (!a) { loadAf(m); return loading; }
+  if (a.state === 'loading') return loading;
+  if (a.state === 'err') return `<div class="glass empty">${esc(a.msg)}</div>`;
+  const d = a.data;
+  // API-Football kann Heim/Gast anders herum führen als OpenLigaDB – an den Namen ausrichten
+  const swap = d.teams && norm(d.teams.away.name).split(' ').some(w => w.length > 3 && norm(m.team1.teamName).includes(w)) &&
+    !norm(d.teams.home.name).split(' ').some(w => w.length > 3 && norm(m.team1.teamName).includes(w));
+  const L = swap ? 1 : 0, R = swap ? 0 : 1;
+  if (tab === 'Aufstellung') {
+    const lu = d.lineups || [];
+    if (lu.length < 2) return '<div class="glass empty">Noch keine Aufstellungen veröffentlicht.</div>';
+    const col = t => `<div class="lu"><div class="lu-h"><b>${esc(t.team.name)}</b><span>${esc(t.formation || '')}</span></div>
+      ${t.startXI.map(p => `<div class="lu-p"><i>${p.player.number ?? ''}</i><span>${esc(p.player.name)}</span><small>${esc(p.player.pos || '')}</small></div>`).join('')}
+      <div class="lu-sub">Bank</div>${(t.substitutes || []).map(p => `<div class="lu-p sub"><i>${p.player.number ?? ''}</i><span>${esc(p.player.name)}</span></div>`).join('')}
+      ${t.coach?.name ? `<div class="lu-sub">Trainer: ${esc(t.coach.name)}</div>` : ''}</div>`;
+    return `<div class="glass lu-wrap">${col(lu[L])}${col(lu[R])}</div>`;
+  }
+  // Statistik + Ereignisse
+  let html = '';
+  const st = d.statistics || [];
+  if (st.length >= 2) {
+    const a1 = st[L].statistics, a2 = st[R].statistics;
+    html += `<div class="glass list">${a1.map((x, i) => {
+      const v1 = x.value ?? 0, v2 = (a2[i] && a2[i].value) ?? 0;
+      const n1 = parseFloat(v1) || 0, n2 = parseFloat(v2) || 0, tot = n1 + n2 || 1;
+      return `<div class="bar"><div class="bar-t"><b>${esc(v1)}</b><span>${esc(STAT_DE[x.type] || x.type)}</span><b>${esc(v2)}</b></div>
+        <div class="bar-b"><i style="width:${n1 / tot * 100}%"></i><i style="width:${n2 / tot * 100}%"></i></div></div>`;
+    }).join('')}</div>`;
+  } else html += '<div class="glass empty">Noch keine Spielstatistik.</div>';
+  const ev = (d.events || []).filter(e => e.type === 'Card' || e.type === 'subst' || e.type === 'Var');
+  if (ev.length) {
+    const homeId = d.teams?.home?.id;
+    html += `<div class="day">Karten & Wechsel</div><div class="glass list">${ev.map(e => {
+      const left = (e.team.id === homeId) !== swap;
+      const icon = e.type === 'Card' ? `<span class="card ${/red/i.test(e.detail) ? 'red' : ''}"></span>` : e.type === 'subst' ? '<span class="sw">⇄</span>' : '<span class="sw">VAR</span>';
+      const txt = e.type === 'subst' ? `${esc(e.assist?.name || '')} für ${esc(e.player?.name || '')}` : `${esc(e.player?.name || '')}${e.type === 'Var' ? ' · ' + esc(e.detail) : ''}`;
+      const min = `<span class="tl-m">${e.time.elapsed}${e.time.extra ? '+' + e.time.extra : ''}'</span>`;
+      return `<div class="tl-row ${left ? 'l' : 'r'}">${left ? min + `<span class="tl-n">${txt}</span>` + icon : icon + `<span class="tl-n">${txt}</span>` + min}</div>`;
+    }).join('')}</div>`;
+  }
+  return html;
+}
+async function afSaveKey() {
+  const v = document.getElementById('afKey').value.trim();
+  AF.key = v; store.set('afKey', v);
+  renderSettings();
+}
+async function afStatus() {
+  const box = document.getElementById('afStatus'); if (!box) return;
+  if (!AF.key) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span class="spin"></span>';
+  try {
+    // /status zählt laut API-Football nicht zum Tageslimit
+    const r = await fetch(AF.base + '/status', { headers: { 'x-apisports-key': AF.key } });
+    const j = await r.json();
+    const errs = j.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
+    if (errs && errs.length) throw new Error(errs.join(' '));
+    const s = j.response;
+    box.innerHTML = `Schlüssel gültig · Tarif ${esc(s.subscription?.plan || '?')} · heute ${s.requests?.current ?? afUsage().n} von ${s.requests?.limit_day ?? 100} Abrufen genutzt`;
+  } catch (e) { box.innerHTML = `<span style="color:#ff8a82">${esc(e.message)}</span>`; }
+}
+function afToggle(id, on) {
+  const cur = AF.on == null ? state.favs.map(f => f.teamId) : AF.on.slice();
+  AF.on = on ? [...new Set([...cur, id])] : cur.filter(x => x !== id);
+  store.set('afOn', AF.on);
+}
+
 function setMatchTab(t) {
   ui.match.tab = t;
   const m = MATCHES.get(ui.match.id);
@@ -712,19 +937,19 @@ async function refreshLeagueMeta() {
 }
 function subline(sc) {
   const ms = state.season[sc];
-  if (!ms || !ms.length) return sc === 'dfb' ? 'Spiele, Torjäger' : 'Spiele, Tabelle, Torjäger';
+  if (!ms || !ms.length) return sc === 'dfb' ? 'Spiele, Statistiken' : 'Spiele, Tabelle, Statistiken';
   const next = ms.filter(m => !finished(m)).sort((a, b) => kickoff(a) - kickoff(b))[0];
   return next ? `Nächstes Spiel ${relDay(kickoff(next))}, ${fmtTime(kickoff(next))}` : 'Saison beendet';
 }
 
 async function renderDetail(el) {
   const d = ui.detail, my = ++ui.token;
-  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Torjäger'] : ['Spiele', 'Tabelle', 'Torjäger']) : ['Spiele', 'Tabelle'];
+  const segs = d.type === 'comp' ? (d.sc === 'dfb' ? ['Spiele', 'Statistiken'] : ['Spiele', 'Tabelle', 'Statistiken']) : ['Spiele', 'Tabelle'];
   if (!segs.includes(d.seg)) d.seg = segs[0];
   el.innerHTML = `<div class="segs glass">${segs.map(s => `<button class="${s === d.seg ? 'on' : ''}" onclick="setSeg('${s}')">${s}</button>`).join('')}</div><div id="segBody">${loading}</div>`;
   let body;
   if (d.type === 'comp') {
-    body = d.seg === 'Spiele' ? await matchdayHtml(d.sc, d, 'stepDetail') : d.seg === 'Tabelle' ? await tableHtml(d.sc) : await scorersHtml(d.sc);
+    body = d.seg === 'Spiele' ? await matchdayHtml(d.sc, d, 'stepDetail') : d.seg === 'Tabelle' ? await tableHtml(d.sc) : await statsHtml(d.sc);
   } else {
     const f = d.team;
     body = d.seg === 'Spiele' ? await teamGamesHtml(f) : await tableHtml(f.shortcut, f.teamId);
@@ -776,6 +1001,13 @@ async function renderSettings() {
   html += `</div><div class="h">Team hinzufügen</div>
     <div class="seg" id="teamSeg">${state.leagues.map((l, i) => `<button class="chip ${i === 0 ? 'on' : ''}" data-sc="${esc(l.shortcut)}">${esc(cleanName(l.name))}</button>`).join('')}</div>
     <div class="glass list" id="teamList">${loading}</div>
+    <div class="h">Erweiterte Spieldaten</div>
+    <div class="glass list" style="padding:12px 14px">
+      <div class="meta" style="margin-bottom:10px">Aufstellungen, Karten, Wechsel und Spielstatistik über API-Football – nur für die Teams, die du hier anhakst. Abrufe passieren erst, wenn du in einem Spiel auf „Aufstellung“ oder „Statistik“ tippst, und werden gespeichert. Der Schlüssel bleibt nur auf diesem Handy.</div>
+      <div style="display:flex;gap:8px"><input id="afKey" class="field" type="password" placeholder="API-Schlüssel" value="${esc(AF.key)}" autocomplete="off"><button class="x" style="color:var(--text)" onclick="afSaveKey()">Speichern</button></div>
+      <div id="afStatus" class="meta" style="margin-top:10px"></div>
+    </div>
+    ${AF.key && state.favs.length ? `<div class="glass list" style="margin-top:10px">${state.favs.map(f => `<label class="opt"><input type="checkbox" ${afEnabledTeam(f.teamId) ? 'checked' : ''} onchange="afToggle(${f.teamId}, this.checked)"><span class="tick">${ICON_CHECK}</span>${img(f.icon)}<span class="n">${esc(f.name)}</span></label>`).join('')}</div>` : ''}
     <div class="foot">Wettbewerbe fügst du im Tab „Ligen“ über das Plus hinzu.</div>`;
   el.innerHTML = html;
   document.querySelectorAll('#teamSeg .chip').forEach(b => b.onclick = () => {
@@ -783,6 +1015,7 @@ async function renderSettings() {
     loadTeams(b.dataset.sc);
   });
   if (state.leagues[0]) loadTeams(state.leagues[0].shortcut);
+  afStatus();
 }
 const favData = new Map();
 async function loadTeams(sc) {
