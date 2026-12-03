@@ -844,8 +844,12 @@ async function af(path, ttl) {
 const norm = t => (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 async function afTeamId(team) {
   if (AF.teams[team.teamId]) return AF.teams[team.teamId];
-  const words = norm(team.teamName).split(' ').filter(w => w.length > 2 && !/^(fc|sv|vfb|vfl|tsg|msv|bsc|ev|e|v|1|04)$/.test(w));
-  const q = words.sort((a, b) => b.length - a.length)[0] || norm(team.teamName);
+  // Suchbegriff: API-Football sucht nach englischen Namen ohne Umlaute
+  const NATIONS = { deutschland: 'Germany', osterreich: 'Austria', schweiz: 'Switzerland', niederlande: 'Netherlands', frankreich: 'France', spanien: 'Spain', italien: 'Italy', england: 'England' };
+  const n0 = norm(team.teamName);
+  const nation = Object.keys(NATIONS).find(k => n0 === k);
+  const words = team.teamName.split(/\s+/).filter(w => /^[A-Za-z-]{3,}$/.test(w) && !/^(fc|sv|vfb|vfl|tsg|msv|bsc|ev)$/i.test(w));
+  const q = nation ? NATIONS[nation] : (words.sort((a, b) => b.length - a.length)[0] || n0.split(' ').sort((a, b) => b.length - a.length)[0]);
   const res = afUseServer() ? (await srv(`/af/team?search=${encodeURIComponent(q)}`)).response : await af(`/teams?search=${encodeURIComponent(q)}`, Infinity);
   const target = new Set(norm(team.teamName).split(' '));
   const best = res.map(x => {
@@ -853,7 +857,7 @@ async function afTeamId(team) {
     let sc = n.filter(w => target.has(w)).length * 2 - n.filter(w => !target.has(w)).length;
     if (x.team.country === 'Germany') sc += 2;
     if (/\bii\b|\bu\d\d\b|women|frauen/.test(norm(x.team.name))) sc -= 5;
-    if (x.team.national) sc += (/deutschland|germany/.test(norm(team.teamName)) ? 5 : -5);
+    if (x.team.national) sc += (nation ? 10 : -5); else if (nation) sc -= 10;
     return { id: x.team.id, sc };
   }).sort((a, b) => b.sc - a.sc)[0];
   if (!best) throw new Error(`„${team.teamName}“ wurde bei API-Football nicht gefunden.`);
