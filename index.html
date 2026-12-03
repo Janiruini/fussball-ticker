@@ -257,6 +257,9 @@
   .sw{color:var(--muted);font-weight:700;font-size:12px;text-align:center}
   .kv-t{display:flex;align-items:center;gap:7px}
   .kv-t em{font-style:normal;color:var(--muted);font-weight:500;margin-left:4px}
+  .scorers .rk.more{display:none}
+  .scorers.open .rk.more{display:flex}
+  .morebtn{width:100%;border:0;background:none;color:var(--green);font-weight:650;font-size:14px;padding:12px 0 10px;box-shadow:0 -1px 0 rgba(255,255,255,.055)}
 </style>
 </head>
 <body>
@@ -495,25 +498,61 @@ async function matchdayHtml(sc, ctx, step) {
     return html;
   } catch { return '<div class="glass empty">Spiele konnten nicht geladen werden.</div>'; }
 }
+function tableRows(rows, highlightId, cuts) {
+  const n = rows.length;
+  return `<div class="glass" style="padding:2px 10px 6px"><table><tr><th>#</th><th class="t">TEAM</th><th>SP</th><th>TD</th><th>PKT</th></tr>${
+    rows.map((r, i) => `<tr class="${isFav(r.id) || r.id === highlightId ? 'is-fav' : ''} ${cuts && (i === 4 || (n >= 18 && i === n - 3)) ? 'cut' : ''}"><td class="pos">${i + 1}</td><td class="t"><div>${img(r.icon)}<span>${esc(r.name)}</span></div></td><td>${r.sp}</td><td>${r.td > 0 ? '+' : ''}${r.td}</td><td class="pts">${r.pts}</td></tr>`).join('')
+  }</table></div>`;
+}
+/* Tabelle aus Spielen berechnen (Heim, Auswärts, Hin-/Rückrunde) – ohne zusätzlichen Abruf */
+function calcTable(ms, side) {
+  const T = new Map();
+  const get_ = x => { if (!T.has(x.teamId)) T.set(x.teamId, { id: x.teamId, name: x.shortName || x.teamName, icon: x.teamIconUrl, sp: 0, gf: 0, ga: 0, pts: 0 }); return T.get(x.teamId); };
+  ms.forEach(m => {
+    const s = score(m); if (!s) return;
+    const [a, b] = s;
+    const h = get_(m.team1), g = get_(m.team2);
+    if (side !== 'away') { h.sp++; h.gf += a; h.ga += b; h.pts += a > b ? 3 : a === b ? 1 : 0; }
+    if (side !== 'home') { g.sp++; g.gf += b; g.ga += a; g.pts += b > a ? 3 : a === b ? 1 : 0; }
+  });
+  return [...T.values()].filter(r => r.sp).map(r => ({ ...r, td: r.gf - r.ga }))
+    .sort((x, y) => y.pts - x.pts || y.td - x.td || y.gf - x.gf || x.name.localeCompare(y.name, 'de'));
+}
 async function tableHtml(sc, highlightId) {
+  let html;
   try {
     const t = await get(`/getbltable/${sc}/${SEASON}`, 300_000);
     if (!t.length) throw 0;
-    const n = t.length;
-    return `<div class="glass" style="padding:2px 10px 6px"><table><tr><th>#</th><th class="t">TEAM</th><th>SP</th><th>TD</th><th>PKT</th></tr>${
-      t.map((r, i) => `<tr class="${isFav(r.teamInfoId) || r.teamInfoId === highlightId ? 'is-fav' : ''} ${(i === 4 || (n >= 18 && i === n - 3)) ? 'cut' : ''}"><td class="pos">${i + 1}</td><td class="t"><div>${img(r.teamIconUrl)}<span>${esc(r.shortName || r.teamName)}</span></div></td><td>${r.matches}</td><td>${r.goalDiff > 0 ? '+' : ''}${r.goalDiff}</td><td class="pts">${r.points}</td></tr>`).join('')
-    }</table></div>`;
+    html = tableRows(t.map(r => ({ id: r.teamInfoId, name: r.shortName || r.teamName, icon: r.teamIconUrl, sp: r.matches, td: r.goalDiff, pts: r.points })), highlightId, true);
   } catch { return '<div class="glass empty">Für diesen Wettbewerb gibt es keine Tabelle.</div>'; }
+  let ms = state.season[sc];
+  if (!ms) ms = await seasonMatches(sc).catch(() => []);
+  const done = (ms || []).filter(m => finished(m) && score(m));
+  if (done.length) {
+    const orders = (ms || []).map(m => m.group?.groupOrderID).filter(Number.isFinite);
+    const half = orders.length ? Math.ceil(Math.max(...orders) / 2) : 0;
+    const parts = [['Heimtabelle', calcTable(done, 'home')], ['Auswärtstabelle', calcTable(done, 'away')]];
+    if (half) {
+      parts.push(['Hinrunde', calcTable(done.filter(m => m.group?.groupOrderID <= half))]);
+      const rr = done.filter(m => m.group?.groupOrderID > half);
+      parts.push(['Rückrunde', rr.length ? calcTable(rr) : null]);
+    }
+    html += parts.map(([title, rows]) => `<div class="day" style="margin-top:26px">${title}</div>` +
+      (rows && rows.length ? tableRows(rows, highlightId, false) : `<div class="glass empty">${title === "Rückrunde" ? "Die Rückrunde hat noch nicht begonnen." : "Noch keine Spiele."}</div>`)).join('');
+    html += '<div class="foot">Heim-, Auswärts-, Hin- und Rückrundentabelle sind aus den Ergebnissen berechnet.</div>';
+  }
+  return html;
 }
 async function statsHtml(sc) {
   let html = '';
   // Torjäger
   try {
-    const g = (await get(`/getgoalgetters/${sc}/${SEASON}`, 600_000)).filter(x => x.goalCount > 0).sort((a, b) => b.goalCount - a.goalCount).slice(0, 10);
+    const g = (await get(`/getgoalgetters/${sc}/${SEASON}`, 600_000)).filter(x => x.goalCount > 0).sort((a, b) => b.goalCount - a.goalCount);
     if (g.length) {
       let rank = 0, prev = null;
-      html += `<div class="day">Torjäger</div><div class="glass list">${g.map((x, i) => { if (x.goalCount !== prev) { rank = i + 1; prev = x.goalCount; }
-        return `<div class="rk"><span class="p">${rank}</span><span class="n">${esc(x.goalGetterName)}</span><span class="g">${x.goalCount}</span></div>`; }).join('')}</div>`;
+      html += `<div class="day">Torjäger</div><div class="glass list scorers">${g.map((x, i) => { if (x.goalCount !== prev) { rank = i + 1; prev = x.goalCount; }
+        return `<div class="rk ${i >= 5 ? 'more' : ''}"><span class="p">${rank}</span><span class="n">${esc(x.goalGetterName)}</span><span class="g">${x.goalCount}</span></div>`; }).join('')}
+        ${g.length > 5 ? `<button class="morebtn" onclick="this.parentElement.classList.toggle('open');this.textContent=this.parentElement.classList.contains('open')?'Weniger anzeigen':'Alle ${g.length} anzeigen'">Alle ${g.length} anzeigen</button>` : ''}</div>`;
     }
   } catch {}
   // Aus allen Spielen der Saison berechnet – kostet keinen zusätzlichen Abruf
