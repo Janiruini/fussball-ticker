@@ -1,6 +1,6 @@
 // Service Worker: App-Hülle offline verfügbar machen. API-Daten laufen immer übers Netz
 // (die App speichert sich selbst die letzten Daten für den Offline-Fall).
-const CACHE = 'ticker-v13';
+const CACHE = 'ticker-v14';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {

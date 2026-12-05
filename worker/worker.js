@@ -53,12 +53,30 @@ async function af(env, path) {
 }
 
 /** Spiele eines Teams an einem Tag (gespeichert, damit nur 1 Abruf pro Team und Tag nötig ist) */
+// API-Football verlangt bei der Suche nach Team + Datum die Saison (Startjahr, z. B. 2026 für 2026/27)
+function seasonsFor(date) {
+  const [y, m] = date.split('-').map(Number);
+  const club = m >= 7 ? y : y - 1;
+  return club === y ? [club] : [club, y];   // Nationalteams zählen oft nach Kalenderjahr
+}
 async function findFixtures(env, team, date, force = false) {
-  const key = `find:${team}:${date}`;
+  const key = `find:${team}:${date}`, errKey = `err:${key}`;
   const hit = await getJ(env, key);
   if (hit && !force) return hit;
-  const res = await af(env, `/fixtures?team=${team}&date=${date}&timezone=Europe/Berlin`);
-  const list = res.map(x => ({ id: x.fixture.id, ts: x.fixture.timestamp * 1000, status: x.fixture.status.short }));
+  // Nach einem Fehler eine Stunde Pause, damit keine Abrufe verschwendet werden
+  const err = await getJ(env, errKey);
+  if (err) throw new Error(err.msg);
+  let list = [];
+  try {
+    for (const season of seasonsFor(date)) {
+      const res = await af(env, `/fixtures?team=${team}&season=${season}&date=${date}&timezone=Europe/Berlin`);
+      list = res.map(x => ({ id: x.fixture.id, ts: x.fixture.timestamp * 1000, status: x.fixture.status.short }));
+      if (list.length) break;
+    }
+  } catch (e) {
+    if (!/Tageslimit/.test(e.message)) await putJ(env, errKey, { msg: e.message }, 3600);
+    throw e;
+  }
   await putJ(env, key, list, list.length ? 30 * 86_400 : 12 * 3600);
   return list;
 }
@@ -90,13 +108,16 @@ async function handle(req, env) {
   if (!env.APP_TOKEN || req.headers.get('X-App-Token') !== env.APP_TOKEN) return json({ error: 'Falscher oder fehlender App-Token.' }, 401);
 
   if (p === '/status') {
-    return json({ ok: true, used: await usedToday(env), limit: DAILY_LIMIT, teams: (await getJ(env, 'teams')) || [], af: !!env.AF_KEY, fd: !!env.FD_KEY });
+    return json({ ok: true, version: 2, used: await usedToday(env), limit: DAILY_LIMIT, teams: (await getJ(env, 'teams')) || [], af: !!env.AF_KEY, fd: !!env.FD_KEY });
   }
 
   // Teams festlegen, für die der Server automatisch Daten sammelt: { "teams": [157, 165] }
   if (p === '/teams' && req.method === 'POST') {
     const body = await req.json().catch(() => ({}));
-    const teams = (body.teams || []).map(Number).filter(Boolean).slice(0, 5);
+    // Format: [{ id: 157, dates: ["2026-12-05", ...] }] – die App schickt die Spieltage mit,
+    // damit der Server nur an Tagen mit Spiel bei API-Football nachfragt.
+    const teams = (body.teams || []).map(t => typeof t === 'object' ? { id: Number(t.id), dates: (t.dates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 60) } : { id: Number(t), dates: null })
+      .filter(t => t.id).slice(0, 5);
     await putJ(env, 'teams', teams);
     return json({ ok: true, teams });
   }
@@ -146,8 +167,11 @@ async function cron(env) {
   if (!env.AF_KEY) return;
   const teams = (await getJ(env, 'teams')) || [];
   const now = Date.now();
-  for (const team of teams) {
+  for (const entry of teams) {
+    const team = typeof entry === 'object' ? entry.id : entry;
+    const dates = typeof entry === 'object' && entry.dates ? entry.dates : null;
     for (const date of [day(-1), day()]) {
+      if (dates && !dates.includes(date)) continue;   // an diesem Tag kein Spiel – keinen Abruf verschwenden
       let list;
       try { list = await findFixtures(env, team, date); } catch { continue; }
       for (const f of list) {

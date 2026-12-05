@@ -937,8 +937,12 @@ async function afFixture(m) {
     const list = (await srv(`/af/find?team=${id}&date=${day}`)).response || [];
     fid = list[0]?.id;
   } else {
-    const res = await af(`/fixtures?team=${id}&date=${day}&timezone=Europe/Berlin`, Infinity);
-    fid = res[0]?.fixture?.id;
+    const y = k.getFullYear(), seasons = k.getMonth() >= 6 ? [y] : [y - 1, y];
+    for (const season of seasons) {
+      const res = await af(`/fixtures?team=${id}&season=${season}&date=${day}&timezone=Europe/Berlin`, Infinity);
+      fid = res[0]?.fixture?.id;
+      if (fid) break;
+    }
   }
   if (!fid) throw new Error('Dieses Spiel gibt es bei API-Football nicht.');
   AF.fixtures[m.matchID] = fid; store.set('afFix', AF.fixtures);
@@ -1029,9 +1033,18 @@ async function afSyncTeams() {
   if (!afUseServer()) return;
   try {
     const favs = state.favs.filter(f => afEnabledTeam(f.teamId));
-    const ids = [];
-    for (const f of favs) { try { ids.push(await afTeamId({ teamId: f.teamId, teamName: f.name })); } catch {} }
-    await srv('/teams', { method: 'POST', body: JSON.stringify({ teams: [...new Set(ids)] }) });
+    const ymd = d => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(d);
+    const all = Object.values(state.season).flat();
+    const from = Date.now() - 3 * 86_400_000, to = Date.now() + 45 * 86_400_000;
+    const teams = [];
+    for (const f of favs) {
+      try {
+        const id = await afTeamId({ teamId: f.teamId, teamName: f.name });
+        const dates = [...new Set(all.filter(m => (m.team1?.teamId === f.teamId || m.team2?.teamId === f.teamId) && kickoff(m) >= from && kickoff(m) <= to).map(m => ymd(kickoff(m))))];
+        if (!teams.some(t => t.id === id)) teams.push({ id, dates: dates.length ? dates : null });
+      } catch {}
+    }
+    await srv('/teams', { method: 'POST', body: JSON.stringify({ teams }) });
     store.set('afSynced', Date.now());
     afStatus();
   } catch {}
@@ -1042,7 +1055,7 @@ async function afStatus() {
     box.innerHTML = '<span class="spin"></span>';
     try {
       const s = await srv('/status');
-      box.innerHTML = `Server verbunden · heute ${s.used} von ${s.limit} Abrufen · sammelt für ${s.teams.length} Team${s.teams.length === 1 ? '' : 's'}` +
+      box.innerHTML = `Server verbunden · heute ${s.used} von ${s.limit} Abrufen · sammelt für ${s.teams.length} Team${s.teams.length === 1 ? '' : 's'}${s.version >= 2 ? '' : ' · <span style="color:#ffd27a">Server-Code veraltet – bitte neu einfügen</span>'}` +
         (s.af ? '' : ' · <span style="color:#ff8a82">AF_KEY fehlt auf dem Server</span>') + (s.fd ? ' · football-data.org aktiv' : '');
     } catch (e) { box.innerHTML = `<span style="color:#ff8a82">${esc(e.message)}</span>`; }
     return;
@@ -1508,7 +1521,7 @@ async function tick() {
 setInterval(tick, LIVE_REFRESH_MS);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 
-if (afUseServer() && Date.now() - store.get('afSynced', 0) > 86_400_000) setTimeout(afSyncTeams, 3000);
+if (afUseServer() && Date.now() - store.get('afSynced', 0) > 6 * 3_600_000) setTimeout(afSyncTeams, 5000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 show('home');
 </script>
